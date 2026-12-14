@@ -179,7 +179,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="AI Linux OS local Workbench")
     parser.add_argument("--state-dir", type=Path, default=default_state_dir())
     parser.add_argument("--port", type=int, default=0)
-    parser.add_argument("--open", action="store_true", help="Open Workbench in your local browser")
+    launch = parser.add_mutually_exclusive_group()
+    launch.add_argument("--open", action="store_true", help="Open Workbench in your local browser")
+    launch.add_argument("--open-agent-desk", action="store_true",
+                        help="Open the read-only Agent Desk view in your local browser")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("status")
     sub.add_parser("run-due")
@@ -243,9 +246,11 @@ def main() -> int:
         thread = threading.Thread(target=tick_loop, name="routine-poll", daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}/"
+        if args.open_agent_desk:
+            url += "#agent-desk"
         print(url, flush=True)
         try:
-            if args.open:
+            if args.open or args.open_agent_desk:
                 webbrowser.open(url, new=1)
             server.serve_forever()
         except KeyboardInterrupt:

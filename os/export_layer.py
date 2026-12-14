@@ -15,7 +15,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from build import EPOCH, sources
+from build import EPOCH, EXTRAS, sources
 
 
 def app_entries() -> tuple[dict[str, tuple[bytes, int]], dict]:
@@ -29,6 +29,8 @@ def app_entries() -> tuple[dict[str, tuple[bytes, int]], dict]:
     data["usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg"] = (
         files["payload/ui/mark.svg"], 0o644
     )
+    for source, target in EXTRAS.items():
+        data[target] = (files[source], 0o644)
     build_info = json.loads(files["payload/BUILD-INFO.json"])
     return data, {"base": build_info["base"], "tag": image_tag}
 
@@ -43,7 +45,10 @@ def write_layer(path: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix=".aios-layer-", dir=target.parent) as temp:
         file = Path(temp) / "layer.tar"
         with tarfile.open(file, "w", format=tarfile.USTAR_FORMAT) as bundle:
-            directories = {"usr/lib/ai-linux-os", "usr/lib/ai-linux-os/aios", "usr/lib/ai-linux-os/ui"}
+            directories = {
+                "usr/lib/ai-linux-os", "usr/lib/ai-linux-os/aios", "usr/lib/ai-linux-os/ui",
+                "usr/share/ai-linux-os", "usr/share/ai-linux-os/dusk",
+            }
             for name in sorted(directories):
                 record = tarfile.TarInfo(name)
                 record.type = tarfile.DIRTYPE

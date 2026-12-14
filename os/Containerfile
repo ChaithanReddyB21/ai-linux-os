@@ -10,11 +10,16 @@ COPY payload/ /usr/lib/ai-linux-os/
 COPY ai-linux-os /usr/bin/ai-linux-os
 COPY ai-linux-os.desktop /usr/share/applications/ai-linux-os.desktop
 COPY payload/ui/mark.svg /usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg
-RUN chmod 0755 /usr/bin/ai-linux-os && \
+COPY desktop/plasma/ai-linux-os-agent-desk.desktop /usr/share/applications/ai-linux-os-agent-desk.desktop
+COPY desktop/plasma/layout.js /usr/share/ai-linux-os/dusk/layout.js
+COPY desktop/plasma/Dusk.png /usr/share/ai-linux-os/dusk/Dusk.png
+RUN chmod 0755 /usr/bin/ai-linux-os /usr/share/ai-linux-os /usr/share/ai-linux-os/dusk && \
     cd /usr/lib/ai-linux-os && \
     /usr/bin/python3 -B -Es -c "import sqlite3, sys, zoneinfo; assert sys.version_info >= (3, 12); zoneinfo.ZoneInfo('Asia/Kolkata')" && \
     test -s ui/index.html && test -s ui/styles.css && test -s ui/app.js && \
     /usr/bin/python3 -B -Es -m aios --help >/dev/null && \
     command -v xdg-open && command -v firefox && \
-    desktop-file-validate /usr/share/applications/ai-linux-os.desktop && \
+    test -s /usr/share/ai-linux-os/dusk/layout.js && test -s /usr/share/ai-linux-os/dusk/Dusk.png && \
+    desktop-file-validate /usr/share/applications/ai-linux-os.desktop \
+        /usr/share/applications/ai-linux-os-agent-desk.desktop && \
     bootc container lint

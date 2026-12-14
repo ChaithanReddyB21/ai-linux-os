@@ -6,6 +6,10 @@ Early engineering checkout for a real Fedora Kinoite-derived Linux OS. See [GOAL
 
 Double-click `Start-Workbench.cmd`. Its local state goes in the ignored `.state` folder.
 
+## Optional Dusk desktop
+
+[Dusk](docs/PLASMA-LAYOUT.md) adds a slim Plasma 6 top bar and a centered floating dock. Preview the layout before applying it in a disposable guest. The [Windward wallpaper](desktop/plasma/Dusk.png) is a separate choice. Neither is applied at login. Agent Desk opens a read-only Workbench status view, not a desktop-control session.
+
 ## Development
 
 From the project folder with Python 3.12+:

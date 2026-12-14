@@ -10,3 +10,9 @@ Terminal=true
 Categories=Utility;
 StartupNotify=false
 Keywords=Workbench;Routines;Tasks;
+Actions=AgentDesk;
+
+[Desktop Action AgentDesk]
+Name=Open Agent Desk status
+Exec=/usr/bin/ai-linux-os --open-agent-desk
+Icon=ai-linux-os

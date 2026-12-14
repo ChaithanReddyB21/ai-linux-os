@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Agent Desk
+GenericName=Workbench status
+Comment=Open the local, read-only Agent Desk view in your browser
+Icon=ai-linux-os
+TryExec=/usr/bin/ai-linux-os
+Exec=/usr/bin/ai-linux-os --open-agent-desk
+Terminal=true
+Categories=Utility;
+StartupNotify=false
+Keywords=Workbench;Agent;Status;

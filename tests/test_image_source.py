@@ -29,7 +29,7 @@ class ImageSourceTests(unittest.TestCase):
     def checkout(self):
         """Copy only reviewed inputs, so negative tests never edit a real checkout."""
         checkout = self.tmp / "source"
-        paths = list(build.APP) + ["os/" + p for p in (
+        paths = list(build.APP) + list(build.EXTRAS) + ["os/" + p for p in (
             *build.RECIPE, "installer.toml", "vm.toml"
         )]
         for name in paths:
@@ -55,7 +55,8 @@ class ImageSourceTests(unittest.TestCase):
     def test_fresh_context_exact_files_manifest_and_permissions(self):
         checkout = self.checkout()
         for name in (".env", ".git/config", "aios/private_key", "aios/__pycache__/x.pyc",
-                     "ui/keys.json", "os/vm-local.toml", ".state/usage.sqlite3"):
+                     "ui/keys.json", "os/vm-local.toml", ".state/usage.sqlite3",
+                     "desktop/plasma/local.desktop", "desktop/plasma/Dusk.svg"):
             file = checkout / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("never-stage-this", encoding="utf-8")
@@ -64,6 +65,7 @@ class ImageSourceTests(unittest.TestCase):
         build.stage(context, files)
         expected = {"payload/" + p: (checkout / p).read_bytes() for p in build.APP}
         expected.update({p: (checkout / "os" / p).read_bytes() for p in build.RECIPE})
+        expected.update({p: (checkout / p).read_bytes() for p in build.EXTRAS})
         manifest = (context / "payload/BUILD-INFO.json").read_bytes()
         hashes = {p: hashlib.sha256(data).hexdigest() for p, data in expected.items()}
         base = next(line[5:] for line in expected["Containerfile"].decode().splitlines()
@@ -85,7 +87,7 @@ class ImageSourceTests(unittest.TestCase):
         checkout = self.checkout()
         original = build.sources()
         for path in checkout.rglob("*"):
-            if path.is_file():
+            if path.is_file() and path != checkout / build.WALLPAPER:
                 path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes().replace(b"\n", b"\r\n"))
         self.assertEqual(build.sources(), original)
         css = checkout / "ui/styles.css"
@@ -94,6 +96,31 @@ class ImageSourceTests(unittest.TestCase):
         self.assertNotEqual(tag, original[1])
         changed = {p for p in files if files[p] != original[0][p]}
         self.assertSetEqual(changed, {"payload/ui/styles.css", "payload/BUILD-INFO.json"})
+
+    def test_dusk_requires_reviewed_binary_preview_and_matching_launchers(self):
+        checkout = self.checkout()
+        for name, old, new, error in (
+            (build.WALLPAPER, b"PNG", b"JPG", "wallpaper digest"),
+            ("desktop/plasma/layout.js", b'})("preview");', b'})("apply");', "default to preview"),
+            (build.DESK_ENTRY, b"--open-agent-desk", b"--open", "Agent Desk launchers"),
+            ("os/ai-linux-os.desktop", b"--open-agent-desk", b"--open", "Agent Desk launchers"),
+        ):
+            with self.subTest(name=name):
+                target = checkout / name
+                original = target.read_bytes()
+                target.write_bytes(original.replace(old, new, 1))
+                with self.assertRaisesRegex(ValueError, error):
+                    build.sources()
+                target.write_bytes(original)
+
+    @unittest.skipUnless(os.name == "posix", "requires unprivileged symlinks")
+    def test_dusk_rejects_link_even_to_correct_wallpaper(self):
+        checkout = self.checkout()
+        target = checkout / build.WALLPAPER
+        saved = target.rename(self.tmp / "correct.png")
+        target.symlink_to(saved)
+        with self.assertRaisesRegex(ValueError, "not a link"):
+            build.sources()
 
     def test_invalid_inputs_fail_before_staging(self):
         checkout = self.checkout()

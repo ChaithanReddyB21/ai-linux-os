@@ -29,5 +29,38 @@ class LayerTest(unittest.TestCase):
             with tarfile.open(first, "r:") as layer:
                 self.assertEqual(layer.getmember("usr/bin/ai-linux-os").mode, 0o755)
                 self.assertTrue(layer.getmember("usr/lib/ai-linux-os/aios/provider.py").isfile())
+                self.check_dusk_assets(layer)
                 self.assertTrue(all(not m.name.startswith("/") and ".." not in m.name.split("/")
                                     for m in layer.getmembers()))
+
+    def check_dusk_assets(self, layer):
+        """The Podman recipe and direct tar export install the same opt-in files."""
+        root = Path(__file__).resolve().parents[1]
+        recipe = (root / "os/Containerfile").read_text().splitlines()
+        manifest = json.load(layer.extractfile("usr/lib/ai-linux-os/BUILD-INFO.json"))
+        expected = {
+            "desktop/plasma/ai-linux-os-agent-desk.desktop": "usr/share/applications/ai-linux-os-agent-desk.desktop",
+            "desktop/plasma/layout.js": "usr/share/ai-linux-os/dusk/layout.js",
+            "desktop/plasma/Dusk.png": "usr/share/ai-linux-os/dusk/Dusk.png",
+        }
+        self.assertEqual({line for line in recipe if line.startswith("COPY desktop/")},
+                         {f"COPY {src} /{dst}" for src, dst in expected.items()})
+        for folder in ("usr/share/ai-linux-os", "usr/share/ai-linux-os/dusk"):
+            self.assertTrue(layer.getmember(folder).isdir())
+            self.assertEqual(layer.getmember(folder).mode, 0o755)
+        for src, dst in expected.items():
+            item = layer.getmember(dst)
+            self.assertTrue(item.isfile())
+            self.assertEqual((item.uid, item.gid, item.mode), (0, 0, 0o644))
+            data = layer.extractfile(item).read()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), manifest["sources"][src])
+            if src.endswith(".png"):
+                self.assertEqual(data, (root / src).read_bytes())
+            else:
+                self.assertEqual(data, (root / src).read_text(encoding="utf-8-sig").encode())
+        share_files = {m.name for m in layer if m.isfile() and m.name.startswith("usr/share/")}
+        self.assertSetEqual(share_files, set(expected.values()) | {
+            "usr/share/applications/ai-linux-os.desktop",
+            "usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg",
+        })
+        self.assertTrue(all(m.name.startswith("usr/") for m in layer))

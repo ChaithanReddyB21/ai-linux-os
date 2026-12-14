@@ -30,6 +30,15 @@ APP = (
     "ui/index.html", "ui/mark.svg", "ui/styles.css", "ui/app.js",
 )
 RECIPE = ("Containerfile", "ai-linux-os", "ai-linux-os.desktop")
+# Explicit, inert share assets. Keep desktop configuration and home out of the image.
+WALLPAPER = "desktop/plasma/Dusk.png"
+WALLPAPER_SHA256 = "67c79b6d472f92334e5b2b096d249868726c2b6cc3ae09e3a23bc409ffdb49d9"
+DESK_ENTRY = "desktop/plasma/ai-linux-os-agent-desk.desktop"
+EXTRAS = {
+    DESK_ENTRY: "usr/share/applications/ai-linux-os-agent-desk.desktop",
+    "desktop/plasma/layout.js": "usr/share/ai-linux-os/dusk/layout.js",
+    WALLPAPER: "usr/share/ai-linux-os/dusk/Dusk.png",
+}
 DISKS = ("qcow2",)
 ISO_DISABLED = (
     "ISO creation is disabled: image-builder rejects anaconda-iso with --bootc-ref. "
@@ -44,6 +53,11 @@ def read_source(relative: str) -> bytes:
     path = ROOT / relative
     if path.resolve(strict=True) != path or not path.is_file():
         raise ValueError(f"expected a regular source file, not a link: {relative}")
+    if relative == WALLPAPER:  # The only binary input. Never normalize or re-render it.
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != WALLPAPER_SHA256:
+            raise ValueError("unexpected Dusk wallpaper digest")
+        return data
     data = path.read_text(encoding="utf-8-sig").encode()
     if not data.strip() or b"\0" in data:
         raise ValueError(f"invalid source: {relative}")
@@ -53,6 +67,7 @@ def read_source(relative: str) -> bytes:
 def sources() -> tuple[dict[str, bytes], str]:
     files = {f"payload/{p}": read_source(p) for p in APP}
     files.update({p: read_source(f"os/{p}") for p in RECIPE})
+    files.update({p: read_source(p) for p in EXTRAS})
     for path, data in files.items():
         if path.endswith(".py") or path == "ai-linux-os":
             compile(data, path, "exec")
@@ -61,6 +76,16 @@ def sources() -> tuple[dict[str, bytes], str]:
     entry = desktop["Desktop Entry"]
     if entry["Exec"] != "/usr/bin/ai-linux-os --open" or entry["Icon"] != "ai-linux-os":
         raise ValueError("KDE launcher and Workbench do not match")
+    desk = configparser.ConfigParser(interpolation=None)
+    desk.read_string(files[DESK_ENTRY].decode())
+    desk_command = "/usr/bin/ai-linux-os --open-agent-desk"
+    if (entry.get("Actions") != "AgentDesk;"
+            or desktop["Desktop Action AgentDesk"]["Exec"] != desk_command
+            or desk["Desktop Entry"]["Exec"] != desk_command
+            or desk["Desktop Entry"]["Icon"] != entry["Icon"]):
+        raise ValueError("Agent Desk launchers do not match Workbench")
+    if not files["desktop/plasma/layout.js"].rstrip().endswith(b'})("preview");'):
+        raise ValueError("Dusk must default to preview")
     recipe = files["Containerfile"].decode()
     match = re.findall(r"(?m)^FROM (.+)$", recipe)
     if len(match) != 1 or not re.fullmatch(
@@ -88,8 +113,8 @@ def stage(directory: Path, files: dict[str, bytes]) -> None:
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_bytes(data)
         path.chmod(0o755 if relative == "ai-linux-os" else 0o644)
-    for folder in (directory / "payload", directory / "payload/aios", directory / "payload/ui"):
-        folder.chmod(0o755)
+    for name in ("payload", "payload/aios", "payload/ui", "desktop", "desktop/plasma"):
+        (directory / name).chmod(0o755)
 
 
 def smoke(context: Path) -> None:
@@ -98,7 +123,7 @@ def smoke(context: Path) -> None:
     cmd = [sys.executable, "-B", "-Es", "-m", "aios"]
     def run(*args: str) -> str:
         return subprocess.check_output(cmd + list(args), cwd=payload, text=True, timeout=20)
-    if "--open" not in run("--help"):
+    if not {"--open", "--open-agent-desk"} <= set(run("--help").split()):
         raise ValueError("missing CLI browser option")
     state = json.loads(run("--state-dir", str(context / "test-state"), "status"))
     if not {"version", "agent", "usage", "routines"} <= state.keys():
@@ -168,7 +193,7 @@ def main() -> None:
     if args.action == "iso":
         raise RuntimeError(ISO_DISABLED)
     files, tag = sources()
-    print(f"Source check passed: {len(APP)} runtime files; {tag}", flush=True)
+    print(f"Source check passed: {len(APP)} runtime files, {len(EXTRAS)} desktop assets; {tag}", flush=True)
     if args.action == "check":
         return
     if args.action == "plan" or args.dry_run:

@@ -77,7 +77,7 @@ it **BLOCKED** until verified. Never run Workbench as root.
 
 In Konsole, replace the value below with the **independently recorded**
 source tag from step 1. This checks each shipped runtime file, the executable,
-the desktop entry and the copied icon. The Containerfile is a build input,
+both desktop entries, the optional Dusk files and the copied icon. The Containerfile is a build input,
 not an installed file.
 
 ```sh
@@ -97,6 +97,9 @@ checks = {root / name.removeprefix("payload/"): sha
 checks[Path("/usr/bin/ai-linux-os")] = sources["ai-linux-os"]
 checks[Path("/usr/share/applications/ai-linux-os.desktop")] = sources["ai-linux-os.desktop"]
 checks[Path("/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg")] = sources["payload/ui/mark.svg"]
+checks[Path("/usr/share/applications/ai-linux-os-agent-desk.desktop")] = sources["desktop/plasma/ai-linux-os-agent-desk.desktop"]
+for name in ("layout.js", "Dusk.png"):
+    checks[Path("/usr/share/ai-linux-os/dusk") / name] = sources["desktop/plasma/" + name]
 for path, sha in checks.items():
     if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
         raise SystemExit(f"FAIL: unexpected file {path}")
@@ -107,6 +110,17 @@ PY
 Fail if a required file is absent or changed, the tag differs or the printed
 base differs from the planned digest. This is a consistency check against the
 recorded build, **not** publisher authentication.
+
+### Optional Dusk checks
+
+Verify the stock panel and wallpaper remain unchanged at first login. Test
+[preview, opt-in and undo](PLASMA-LAYOUT.md) in a separate disposable account
+or guest snapshot. Capture the **whole screen** after both panels settle,
+not just the desktop background. Confirm that the dock icon and Agent Desk
+menu entry open the expected loopback URL ending in `/#agent-desk`. Check
+that the icon is not a generic document and that the status view cannot start
+a control session. Stop Workbench with Ctrl+C between launches. Log out and
+back in to check persistence. Record these separately from build-time checks.
 
 ## 4. Exercise Workbench offline and reboot
 
