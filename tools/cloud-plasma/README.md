@@ -34,6 +34,15 @@ GitHub cache entries or uploaded artifacts. Checkout uses a read-only token
 without persisting it. The PNG stays on the ephemeral runner; only its SHA-256,
 dimensions and nonpersonal evidence reach the log. No pixels are published.
 
+For diagnosis only, the guest writes proof on ttyS0 and kernel/manager
+messages on a separate ttyS1. The runner retains neither. On failure the host
+prints only a fixed vocabulary of observed checkpoints and unit hints. These
+are not proof and never include raw messages. SWITCH_ROOT is the last initrd
+checkpoint **before** attempting the handoff. SESSION_EXEC indicates the
+unprivileged script began; CLI_START is not a successful status check.
+Workbench status is now independent of user D-Bus startup. The user bus has a
+180-second guest wait inside the original 550-second host budget.
+
 A passing check requires the pinned kernel and non-root Workbench CLI response,
 an active Wayland seat on VT1, a user-owned Wayland socket, both real KWin and
 plasmashell D-Bus owners matched to their Linux executables and UID, the shell's

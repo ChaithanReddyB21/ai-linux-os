@@ -51,6 +51,7 @@ guard_space "$stage" 4608
     ln -s ../aios-check.service /etc/systemd/system/multi-user.target.wants/aios-check.service
     ln -s /dev/null /etc/systemd/system/getty@tty1.service
     ln -s /dev/null /etc/systemd/system/serial-getty@ttyS0.service
+    ln -s /dev/null /etc/systemd/system/serial-getty@ttyS1.service
     '
 "${pod[@]}" cp "$scripts/aios-check.service" "$ctr:/etc/systemd/system/aios-check.service"
 "${pod[@]}" cp "$scripts/session.sh" "$ctr:/usr/libexec/aios-ci-session"
@@ -97,4 +98,4 @@ install -m755 "$scripts/init" rd/init
 install -m644 overlay.ko squashfs.ko rd/
 (cd rd && find . -print0 | cpio --null -o -H newc --owner=0:0) > initrd
 sha256sum kernel initrd root.sqfs
-timeout -k 12s 620s /usr/bin/python3 -I -B "$scripts/capture.py" "$payload"
+timeout -k 12s 620s prlimit --fsize=16777216:16777216 -- /usr/bin/python3 -I -B "$scripts/capture.py" "$payload"

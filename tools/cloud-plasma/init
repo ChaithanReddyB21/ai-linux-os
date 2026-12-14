@@ -25,4 +25,5 @@ test -f /newroot/etc/systemd/system/aios-check.service
 mkdir -p /newroot/dev /newroot/proc /newroot/sys /newroot/run
 echo AIOS_ROOT_MOUNTED >/dev/ttyS0
 for fs in proc sys run dev; do mount -o move "/$fs" "/newroot/$fs"; done
+printf '\nCI_STAGE SWITCH_ROOT\n' >/newroot/dev/ttyS0
 exec switch_root /newroot /usr/lib/systemd/systemd
