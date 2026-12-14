@@ -1,0 +1,194 @@
+name: Dusk bootc QCOW2 disposable build
+on:
+  push:
+    branches: [cloud-bootc-compose]
+permissions: {}
+concurrency:
+  group: cloud-bootc-compose
+  cancel-in-progress: false
+jobs:
+  compose:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/cloud-bootc-compose' &&
+      github.repository == 'ChaithanReddyB21/ai-linux-os' &&
+      github.repository_owner == 'ChaithanReddyB21' &&
+      github.event.repository.visibility == 'public' && github.event.repository.private == false &&
+      github.event.repository.fork == false && github.event.deleted == false &&
+      github.actor == 'ChaithanReddyB21' && github.triggering_actor == 'ChaithanReddyB21'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Build a temporary Dusk disk and check its structure
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          test -x /usr/bin/podman
+          pod=(sudo -n /usr/bin/podman)
+          store=/var/lib/containers/storage
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphRoot}}')" == "$store" ]]
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphDriverName}}')" == overlay ]]
+          space() {
+            local kib
+            kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
+            [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
+          }
+          gate=STORAGE_INITIAL
+          space 49152
+          [[ $(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}') -ge 262144 ]]
+          [[ $(sudo -n stat -c '%d' "$store") == $(stat -c '%d' "$RUNNER_TEMP") ]]
+          [[ $(findmnt -n -o FSTYPE --target "$RUNNER_TEMP") == ext4 ]]
+          [[ -c /dev/loop-control ]]
+          sudo -n losetup --find | grep -Eq '^/dev/loop[0-9]+$'
+          echo 'PASS HOST_LOOP_AND_SPACE' >&3
+          gate=QEMU_TOOLS
+          timeout 120s sudo -n apt-get -qq update
+          timeout 240s sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -yq install \
+            --no-install-recommends qemu-utils qemu-system-x86 ovmf
+          command -v qemu-img qemu-system-x86_64
+          echo 'PASS QEMU_TOOLS' >&3
+
+          gate=PINNED_SOURCE
+          work=$(mktemp -d "$RUNNER_TEMP/dusk.XXXXXXXX")
+          cd "$work"
+          source_sha=8402d1ae1f0ea0ddd40c282299a609737cc2c3be
+          plan_sha=2c29ffdfe1aa7c65e4f5b524e8aaf1c3224afae2
+          git init -q src
+          cd src
+          timeout 90 git -c credential.helper= fetch --no-tags --depth=1 \
+            https://github.com/ChaithanReddyB21/ai-linux-os.git "$source_sha" "$plan_sha"
+          git checkout -q --detach "$source_sha"
+          [[ "$(git rev-parse HEAD)" == "$source_sha" ]]
+          git show "$plan_sha:tools/cloud-bootc-plan/validate.py" > "$work/validate.py"
+          echo 'ca1f177bb58dd672ed6b5d17a08b1c1a7885abaab5d70299dd180357ed041201  ../validate.py' | sha256sum --check --status
+          base=quay.io/fedora/fedora-kinoite@sha256:447a48a902055630daa595912468d04172439470fcb0c6ecb3560c5f47a6496a
+          [[ $(tr -d '\r' < os/Containerfile | awk '$1=="FROM" {print $2}') == "$base" ]]
+          tag=localhost/ai-linux-os:dev-121b2bc29264ef4a
+          [[ $(python3 -I -B os/build.py check | awk '{print $NF}') == "$tag" ]]
+          echo 'PASS PINNED_DUSK_SOURCE' >&3
+
+          gate=SOURCE_OCI_AND_LINT
+          timeout -k 10s 800s python3 -I -B os/build.py image
+          inspect_id() {
+            "${pod[@]}" image inspect "$1" | jq -er \
+              '.[0] | select(.Architecture == "amd64" and .Os == "linux") |
+               (.Id // .ID) | sub("^sha256:";"") | select(test("^[a-f0-9]{64}$"))'
+          }
+          iid=$(inspect_id "$tag")
+          echo 'PASS SOURCE_OCI_AND_LINT' >&3
+          gate=STORAGE_BEFORE_BUILDER
+          space 38912
+          gate=PINNED_BUILDER
+          builder=ghcr.io/osbuild/image-builder-cli@sha256:0558649b56b569b147e65cc5f834915c8a60c27136f92963dc96bc02a23ad89b
+          timeout -k 10s 220s "${pod[@]}" pull --platform linux/amd64 "$builder"
+          [[ $(inspect_id "$builder") == b7f3b0055eb12409dc37f99ea55762411a02aa5a166cf718a4352c3d0b05ec44 ]]
+          echo 'PASS PINNED_BUILDER' >&3
+          gate=STORAGE_BEFORE_MANIFEST
+          space 32768
+          gate=NETWORKLESS_MANIFEST
+          # Upstream requires nested Podman with a writable, throwaway graph root.
+          # No usernames, keys, password hashes or login overrides.
+          timeout -k 10s 180s "${pod[@]}" run --rm --privileged --pull=never \
+            --network=none --http-proxy=false --image-volume=ignore \
+            -v "$store:$store:rw" --entrypoint /usr/bin/image-builder "$builder" \
+            manifest qcow2 --bootc-ref "$tag" --bootc-default-fs ext4 \
+            > "$work/plan.json"
+          gate=SOURCE_RECHECK
+          [[ $(inspect_id "$tag") == "$iid" ]]
+          gate=PLAN_VALIDATION
+          timeout 10 python3 -I -B "$work/validate.py" "$work/plan.json" "sha256:$iid"
+          echo 'PASS PLAN_BEFORE_COMPOSE' >&3
+          gate=STORAGE_BEFORE_BUILD
+          space 32768
+          mkdir -m 700 "$work/out" "$work/cache"
+          gate=BUILD
+          # Only attempt on this ephemeral GitHub-hosted VM. No target device.
+          # Upstream container test: osbuild/image-builder test/_test_build.py
+          if ! timeout -k 30s 1500s "${pod[@]}" run --rm --privileged --pull=never \
+            --network=none --http-proxy=false --image-volume=ignore \
+            -v "$store:$store:rw" -v "$work/out:/output:rw" \
+            -v "$work/cache:/var/cache/image-builder/store:rw" \
+            --entrypoint /usr/bin/image-builder "$builder" \
+            build qcow2 --bootc-ref "$tag" --bootc-default-fs ext4 \
+            --output-dir /output --with-manifest --progress=verbose > "$work/build.log" 2>&1; then
+            # Only allowlisted diagnostic identifiers; no arbitrary log output.
+            python3 -I -B - "$work/build.log" >&3 <<'PY'
+          import re, sys
+          from pathlib import Path
+          log = Path(sys.argv[1]).read_bytes()[-524288:].lower()
+          for token in ('no space left', 'permission denied', 'operation not permitted',
+                        'not found', 'no such file', 'failed to mount', 'loop-control',
+                        'read-only file system', 'apparmor', 'policycoreutils', 'setfiles',
+                        'unsupported', 'invalid argument', 'unrecognized arguments',
+                        'error initializing source', 'error creating container',
+                        'qemu-img', 'bootupd', 'grub2-install', 'grub2-mkconfig', 'skopeo'):
+              if token.encode() in log:
+                  print('BUILD_HINT', token.upper().replace(' ', '_'))
+          stages = re.findall(rb'org\.osbuild\.([a-z0-9.-]+)', log)
+          known = {'container-deploy', 'selinux', 'truncate', 'sfdisk', 'mkfs.ext4',
+                   'mkfs.fat', 'mkdir', 'bootc.install-to-filesystem', 'qemu',
+                   'containers-storage', 'loopback'}
+          for stage in reversed(stages):
+              if stage.decode() in known:
+                  print('LAST_STAGE_MENTIONED', stage.decode())
+                  break
+          PY
+            echo 'BLOCKED BUILD' >&3
+            exit 1
+          fi
+          echo 'PASS IMAGE_BUILDER_COMPOSE' >&3
+          gate=EXPORTED_FILE_SELECTION
+          [[ $(inspect_id "$tag") == "$iid" ]]
+          # Review exactly one pair of regular, independent, non-linked outputs.
+          sudo -n python3 -I -B - "$work/out" "$(id -u)" <<'PY'
+          import os, re, sys
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          uid = int(sys.argv[2])
+          def need(ok):
+              if not ok:
+                  sys.exit(1)
+          need(out.resolve() == out and out.stat().st_uid == uid)
+          folder, = out.iterdir()
+          need(folder.resolve() == folder and folder.is_dir())
+          need(re.fullmatch('bootc-[a-zA-Z0-9_.-]+-qcow2-x86_64', folder.name))
+          q = folder / (folder.name + '.qcow2')
+          m = folder / (folder.name + '.osbuild-manifest.json')
+          need(set(folder.iterdir()) == {q, m})
+          for file in (q, m):
+              need(file.resolve() == file and file.is_file() and file.stat().st_nlink == 1)
+          need(1 << 30 < q.stat().st_size < 1 << 36 and 0 < m.stat().st_size <= 1 << 20)
+          with q.open('rb') as f:
+              need(f.read(4) == b'QFI\xfb')
+          for p in (q, m, folder):
+              os.chown(p, uid, -1, follow_symlinks=False)
+              p.chmod(0o500 if p == folder else 0o400)
+          PY
+          disk=("$work"/out/*/*.qcow2)
+          manifest=("$work"/out/*/*.osbuild-manifest.json)
+          gate=COMPOSED_MANIFEST
+          timeout 10 python3 -I -B "$work/validate.py" "$manifest" "sha256:$iid"
+          echo 'PASS RECHECKED_ACTUAL_GPT_ESP_AND_LABEL_STAGES' >&3
+          gate=QCOW2_FILE
+          timeout 60s qemu-img info -f qcow2 --output=json "$disk" | jq -e '
+            .format == "qcow2" and (."virtual-size" >= 8589934592) and
+            (."virtual-size" <= 137438953472) and (.encrypted != true) and
+            (."dirty-flag" != true) and (has("backing-filename") | not) and
+            (has("full-backing-filename") | not) and ((.snapshots // []) | length == 0) and
+            (."format-specific".data | (.corrupt != true) and
+              (has("data-file") | not) and (has("encrypt") | not))'
+          timeout 180s qemu-img check -f qcow2 "$disk"
+          echo 'PASS STANDALONE_QCOW2_CHECK' >&3
+          gate=DISK_HASH
+          hash=$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)
+          [[ "$hash" =~ ^[a-f0-9]{64}$ ]]
+          echo "PASS DISK_SHA256 $hash" >&3
+          echo 'PASS EPHEMERAL_ONLY_NO_UPLOAD_NO_BOOT_CLAIM' >&3
