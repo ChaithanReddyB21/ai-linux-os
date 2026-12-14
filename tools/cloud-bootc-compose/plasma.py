@@ -82,7 +82,9 @@ read("/usr/sbin/restorecon", "-R", str(cfgdir))
 emit("FIXTURE_READY")
 '''
 # Observe from the test account, not from a shell pretending to be a login.
-OBSERVE = COMMON + r'''
+PROBES = ("USER_SESSION", "LOCAL_SEAT", "PLM_SERVICE", "RUNTIME", "WAYLAND_SOCKET",
+          "SESSION_BUS", "KWIN", "SHELL", "REPEATED_SESSION")
+OBSERVE = COMMON + "probes = " + repr(PROBES) + "\n" + r'''
 u = pwd.getpwnam(user)
 check(u.pw_uid == os.geteuid() and os.geteuid() >= 1000 and
       not any(int(l.split()[1],16) for l in P("/proc/self/status").read_text().splitlines()
@@ -90,18 +92,33 @@ check(u.pw_uid == os.geteuid() and os.geteuid() >= 1000 and
 runtime = P("/run/user") / str(u.pw_uid)
 os.environ["XDG_RUNTIME_DIR"] = str(runtime)
 os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + str(runtime / "bus")
+# Keep diagnostic progress separate from success evidence. A single failed
+# sample still resets stability, even when that stage passed on an earlier try.
+highest = 0
+waiting = probes[0]
+def reached(name):
+    global highest, waiting
+    idx = probes.index(name)
+    if idx == highest:
+        print("DUSKPROBE:" + nonce + ":" + name, flush=True)
+        highest += 1
+    waiting = probes[min(idx + 1, len(probes) - 1)]
 def seat():
     for row in read("/usr/bin/loginctl", "list-sessions", "--no-legend", "--no-pager").splitlines():
         fields = row.split()
         if len(fields) < 3 or fields[1:3] != [str(u.pw_uid),user] or not re.fullmatch(r"[a-zA-Z0-9]+", fields[0]):
             continue
+        reached("USER_SESSION")
         data = read("/usr/bin/loginctl","show-session",fields[0],"--no-pager")
         vals = dict(line.split("=",1) for line in data.splitlines() if "=" in line)
         if (all(vals.get(k)==v for k,v in {
           "User":str(u.pw_uid),"Name":user,"Type":"wayland","Class":"user",
           "Seat":"seat0","Active":"yes","Remote":"no","State":"active",
-          "LockedHint":"no"}.items()) and vals.get("Service")=="plasmalogin-autologin"):
-            return fields[0]
+          "LockedHint":"no"}.items())):
+            reached("LOCAL_SEAT")
+            if vals.get("Service") == "plasmalogin-autologin":
+                reached("PLM_SERVICE")
+                return fields[0]
 def wayland():
     return any(re.fullmatch(r"wayland-\d+", p.name) and p.is_socket() and
                p.stat().st_uid == u.pw_uid for p in runtime.glob("wayland-*"))
@@ -116,10 +133,24 @@ def live(name, path, exe):
     bus(name, path, "org.freedesktop.DBus.Peer", "Ping")
     return bus(*addr, "GetConnectionUnixProcessID", "s", name) == pid
 def ready():
+    global waiting
+    waiting = probes[0]
     try:
         sid = seat()
-        return sid if (sid and wayland() and live("org.kde.KWin","/KWin","kwin_wayland")
-            and live("org.kde.plasmashell","/PlasmaShell","plasmashell")) else None
+        if not sid: return None
+        rt = runtime.lstat()
+        if not stat.S_ISDIR(rt.st_mode) or rt.st_uid != u.pw_uid: return None
+        reached("RUNTIME")
+        if not wayland(): return None
+        reached("WAYLAND_SOCKET")
+        sock = (runtime / "bus").lstat()
+        if not stat.S_ISSOCK(sock.st_mode) or sock.st_uid != u.pw_uid: return None
+        reached("SESSION_BUS")
+        if not live("org.kde.KWin","/KWin","kwin_wayland"): return None
+        reached("KWIN")
+        if not live("org.kde.plasmashell","/PlasmaShell","plasmashell"): return None
+        reached("SHELL")
+        return sid
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 expiry = time.monotonic()+950
@@ -130,8 +161,9 @@ while time.monotonic()<expiry:
     previous = current
     time.sleep(8 if current else 5)
 else:
-    emit("REJECT_SESSION")
+    emit("REJECT_" + waiting)
     sys.exit(1)
+reached("REPEATED_SESSION")
 emit("PLM_LOCAL_WAYLAND")
 emit("KWIN_SHELL_ALIVE")
 check(secure(), "STILL_ENFORCING")
@@ -152,7 +184,8 @@ def make_unit(nonce, setup):
     ordering = ("Before=display-manager.service plasmalogin.service\nAfter=local-fs.target\n"
                 if setup else "After=dusk-fixture.service\nRequires=dusk-fixture.service\nSuccessAction=poweroff\n")
     service = ("Type=oneshot\nRemainAfterExit=yes\nTimeoutStartSec=180\n"
-               if setup else "Type=exec\nUser=duskkiosk\nCapabilityBoundingSet=\nProtectSystem=strict\nProtectHome=yes\n")
+               if setup else "Type=exec\nUser=duskkiosk\nCapabilityBoundingSet=\nProtectSystem=strict\nProtectHome=read-only\n"
+               "InaccessiblePaths=-/home -/var/home -/root\n")
     return ("[Unit]\nDescription=Disposable Dusk desktop integration test\n"
             "ConditionPathExists=!/etc/initrd-release\nConditionVirtualization=vm\n"
             + ordering + "FailureAction=poweroff\n[Service]\n" + service +
@@ -176,9 +209,15 @@ def arguments(accel, nonce):
 def markers(raw, nonce, final=False):
     need(len(raw) < 65536, "SERIAL_VOLUME")
     prefix = "DUSKDESK:" + nonce + ":"
-    tokens = [s[len(prefix):] for s in raw.decode("ascii","replace").splitlines() if s.startswith(prefix)]
+    diag = "DUSKPROBE:" + nonce + ":"
+    lines = raw.decode("ascii","replace").splitlines()
+    probes = [s[len(diag):] for s in lines if s.startswith(diag)]
+    need(tuple(probes) == PROBES[:len(probes)], "INVALID_PROBES")
+    tokens = [s[len(prefix):] for s in lines if s.startswith(prefix)]
     for i, token in enumerate(tokens):
         need(i < len(STAGES), "EXTRA_MARKER")
+        if i == STAGES.index("PLM_LOCAL_WAYLAND") and token.startswith("REJECT_") and token[7:] in PROBES:
+            raise Failure("NOT_READY_" + PROBES[PROBES.index(token[7:])])
         need(token == STAGES[i], "NO_" + STAGES[i])
     if final and len(tokens) < len(STAGES):
         raise Failure("NO_" + STAGES[len(tokens)])
