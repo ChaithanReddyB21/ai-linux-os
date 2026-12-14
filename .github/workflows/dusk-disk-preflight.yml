@@ -1,0 +1,66 @@
+name: Dusk hosted disk capacity probe
+on:
+  push:
+    branches: [cloud-disk-preflight]
+    paths: [.github/workflows/dusk-disk-preflight.yml]
+permissions: {}
+jobs:
+  capacity:
+    if: >-
+      github.repository == 'ChaithanReddyB21/ai-linux-os' &&
+      github.ref == 'refs/heads/cloud-disk-preflight' &&
+      github.event.before == '8402d1ae1f0ea0ddd40c282299a609737cc2c3be'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Measure available resources without installing packages or building a disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_ARCH" = X64
+          python3 - <<'PY'
+          import glob, os, shutil, subprocess
+          from pathlib import Path
+          def yes(value):
+              return 'yes' if value else 'no'
+          def cmd(*args):
+              return subprocess.run(args, capture_output=True, text=True, timeout=5)
+          def present(path):
+              return Path(path).exists()
+          print('PROBE host architecture=x86_64 ubuntu=24.04')
+          print('PROBE cores', len(os.sched_getaffinity(0)))
+          for row in Path('/proc/meminfo').read_text().splitlines():
+              if row.startswith(('MemTotal:', 'MemAvailable:')):
+                  print('PROBE', row)
+          groups = {}
+          for name, path in (('workspace', os.environ['GITHUB_WORKSPACE']),
+                             ('temp', os.environ['RUNNER_TEMP']), ('var', '/var'),
+                             ('mnt', '/mnt'), ('root', '/'), ('shm', '/dev/shm')):
+              if not present(path):
+                  print('PROBE', name, 'absent')
+                  continue
+              dev = os.stat(path).st_dev
+              group = groups.setdefault(dev, len(groups) + 1)
+              st = os.statvfs(path)
+              free = st.f_bavail * st.f_frsize
+              fs = cmd('findmnt', '-n', '-o', 'FSTYPE', '-T', path).stdout.strip()
+              print('PROBE', name, 'fs_group=', group, 'type=', fs,
+                    'free_bytes=', free, 'free_GiB=', round(free/2**30, 3),
+                    'free_inodes=', st.f_favail, 'at_least_32_GiB=', yes(free >= 32 * 2**30))
+          print('PROBE noninteractive_sudo=', yes(cmd('sudo','-n','true').returncode == 0))
+          for name in ('podman','losetup','qemu-img','qemu-system-x86_64','osbuild',
+                       'bootc','skopeo','getenforce','setfiles','virtiofsd','mkfs.ext4','mkfs.fat'):
+              print('PROBE tool', name, 'present=', yes(shutil.which(name)))
+          if shutil.which('podman'):
+              print('PROBE', cmd('podman','--version').stdout.strip())
+          print('PROBE loop_control=', yes(Path('/dev/loop-control').is_char_device()),
+                'loop_nodes=', sum(Path(f).is_block_device() for f in glob.glob('/dev/loop[0-9]*')),
+                'kernel_loop=', yes(present('/sys/module/loop')))
+          print('PROBE kvm_device=', yes(Path('/dev/kvm').is_char_device()),
+                'kvm_user_rw=', yes(os.access('/dev/kvm', os.R_OK|os.W_OK)))
+          print('PROBE ovmf_file_count=', len(glob.glob('/usr/share/OVMF/OVMF_CODE*.fd')))
+          enforce = Path('/sys/fs/selinux/enforce')
+          print('PROBE host_selinux=', enforce.read_text().strip() if enforce.is_file() else 'not_mounted')
+          print('PROBE read_only_probe_complete no_disk_no_guest')
+          PY
