@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 90
     env:
       # One-use public recipient only. Private identities never enter Actions.
-      DUSK_RECIPIENT: 'age17ztzmq4xhw8efetv7zghpmckh2g3lu9xtcfc7qgg5gtexnavcvys0jmp44'
+      DUSK_RECIPIENT: 'age14tvrsjpt9xtkhzp9tzvp8tznfqylnc7g592nat2r2enxycdc9v0sjxyq8u'
     steps:
       - name: Check hosted runner, loop support, space and QEMU
         id: preflight
@@ -104,16 +104,16 @@ jobs:
           echo 'PASS PINNED_BOOT_CHECK' >&3
           gate=PLASMA_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/plasma.py" > "$work/plasma.py"
-          echo '85169958d92a3f29cc2acb2d3ffd7458378b0b38f14dd8386a8abdbf0d14687c  ../plasma.py' | sha256sum --check --status
+          echo 'f052329c21de1bba5bc516a954458cf91b3906ebbd9b935356207520197f5482  ../plasma.py' | sha256sum --check --status
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=PLASMA_OBSERVER_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_observer.py" > "$work/test_observer.py"
-          echo '5afaacd354e8eced13cd1aa1db0ff5a4e47d22beb73ece3fb768a66b53a2ab1e  ../test_observer.py' | sha256sum --check --status
+          echo '29fe92730cee660415deb4f8c8ba6ab9679e76483f05a4d6f1938ed7748791a3  ../test_observer.py' | sha256sum --check --status
           timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_observer.py"
           echo 'PASS PLASMA_OBSERVER_REGRESSION' >&3
           gate=PLASMA_CAPTURE_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_capture.py" > "$work/test_capture.py"
-          echo '091ff614598f29312a7f656da0cb0c207888d4c30be978299e33f0ba9adaa8e3  ../test_capture.py' | sha256sum --check --status
+          echo 'c0e772760a5574b2a54cdd873c57478f8a20e371ca860ddc8ae7b604d5e45f96  ../test_capture.py' | sha256sum --check --status
           timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_capture.py"
           echo 'PASS PLASMA_CAPTURE_REGRESSION' >&3
           stage=$(basename "$work")
@@ -460,7 +460,7 @@ jobs:
           echo "656235b30fa06a622f5b7676fb1bae416bf25f2e728ec80432578bc48c987c76  $work/boot.py" | sha256sum --check --status
           gate=PLASMA_VERIFIER
           [[ -f "$work/plasma.py" && ! -L "$work/plasma.py" && -O "$work/plasma.py" ]]
-          echo "85169958d92a3f29cc2acb2d3ffd7458378b0b38f14dd8386a8abdbf0d14687c  $work/plasma.py" | sha256sum --check --status
+          echo "f052329c21de1bba5bc516a954458cf91b3906ebbd9b935356207520197f5482  $work/plasma.py" | sha256sum --check --status
           [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
           mkdir -m 700 "$work/plasma-home"
           frame="$work/desktop.ppm"
@@ -471,7 +471,7 @@ jobs:
           # a frame checksum reach Actions; a failed test cannot publish a raw log.
           if ! timeout -k 30s 1900s env -i PATH=/usr/bin:/bin HOME="$work/plasma-home" \
             /usr/bin/python3 -I -B "$work/plasma.py" "$disk" --frame "$frame" > "$work/plasma.out" 2> "$work/plasma.err"; then
-            LC_ALL=C grep -I -E -m1 -x 'FAIL (NO_(BEGIN|UEFI_OSTREE|ENFORCING|DUSK|PLM_PRESENT|FRESH_OVERLAY|NEW_LOCKED_USER|FIXTURE_READY|OBSERVER_NONADMIN|PLM_LOCAL_WAYLAND|KWIN_SHELL_ALIVE|STILL_ENFORCING|FRAME_READY|SESSION_STABLE|DONE|SCREEN_ACK)|NOT_READY_(USER_SESSION|LOCAL_SEAT|PLM_SERVICE|RUNTIME|WAYLAND_SOCKET|SESSION_BUS|KWIN|SHELL|REPEATED_SESSION|LOGINCTL_LIST|LOGINCTL_SHOW|USER_ROW_LOST|NO_SESSION_GRAPHICS_(ACTIVE|INACTIVE|FAILED|MISSING|MASKED|PENDING|UNKNOWN)_PLM_(ACTIVE|INACTIVE|FAILED|MISSING|MASKED|PENDING|UNKNOWN)_CANGRAPHICAL_(YES|NO|UNKNOWN)_NOLOGIN_(YES|NO|UNKNOWN)_GREETER_(SEEN|UNSEEN))|SETUP_FEDORA_CONFIG|SETUP_CONFIG_SECTION|INVALID_PROBES|FRAME_FORMAT|FRAME_SIZE|BLANK_FRAME|BLANK_FRAME_SEAT_(YES|NO|UNKNOWN)_DRM_(NONE|MULTIPLE|DISCONNECTED|DISABLED|ENABLED|ON|OFF|UNKNOWN)|FRAME_MISSING|GUEST_TIMEOUT|NONSTANDALONE|BASE_CHANGED|QMP failure|no guest-initiated poweroff)' "$work/plasma.err" >&3 || :
+            LC_ALL=C grep -I -E -m1 -x 'FAIL (NO_(BEGIN|UEFI_OSTREE|ENFORCING|DUSK|PLM_PRESENT|FRESH_OVERLAY|NEW_LOCKED_USER|FIXTURE_READY|OBSERVER_NONADMIN|PLM_LOCAL_WAYLAND|KWIN_SHELL_ALIVE|STILL_ENFORCING|FRAME_READY|SESSION_STABLE|DONE|SCREEN_ACK)|NOT_READY_(USER_SESSION|LOCAL_SEAT|PLM_SERVICE|RUNTIME|WAYLAND_SOCKET|SESSION_BUS|KWIN|SHELL|KWIN_OUTPUT|SHELL_LAYOUT|WELCOME_ABSENT|REPEATED_SESSION|LOGINCTL_LIST|LOGINCTL_SHOW|USER_ROW_LOST|NO_SESSION_GRAPHICS_(ACTIVE|INACTIVE|FAILED|MISSING|MASKED|PENDING|UNKNOWN)_PLM_(ACTIVE|INACTIVE|FAILED|MISSING|MASKED|PENDING|UNKNOWN)_CANGRAPHICAL_(YES|NO|UNKNOWN)_NOLOGIN_(YES|NO|UNKNOWN)_GREETER_(SEEN|UNSEEN))|SETUP_FEDORA_CONFIG|SETUP_CONFIG_SECTION|SETUP_WELCOME_CONFIG|INVALID_PROBES|FRAME_FORMAT|FRAME_SIZE|BLANK_FRAME|FLAT_SURROUND|BLANK_FRAME_SEAT_(YES|NO|UNKNOWN)_DRM_(NONE|MULTIPLE|DISCONNECTED|DISABLED|ENABLED|ON|OFF|UNKNOWN)|FRAME_MISSING|GUEST_TIMEOUT|NONSTANDALONE|BASE_CHANGED|QMP failure|no guest-initiated poweroff)' "$work/plasma.err" >&3 || :
             echo 'BLOCKED PLASMA_KIOSK' >&3
             exit 1
           fi

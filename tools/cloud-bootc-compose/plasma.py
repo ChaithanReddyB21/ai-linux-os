@@ -93,6 +93,39 @@ u = pwd.getpwnam(user)
 check(1000 <= u.pw_uid < 60000 and read("/usr/bin/passwd", "-S", user).split()[1] in ("L","LK")
       and set(os.getgrouplist(user, u.pw_gid)) == {u.pw_gid} and
       grp.getgrgid(u.pw_gid).gr_name == user, "NEW_LOCKED_USER")
+# Fedora Plasma Welcome starts from kded. Seed only this fresh, locked
+# test user's KConfig before login, never /etc/skel or the installed OS.
+def seed_welcome():
+    roots = (P("/home") / user, P("/var/home") / user)
+    home = P(u.pw_dir)
+    require_fixture(home in roots and home.resolve(strict=True) in roots, "WELCOME_CONFIG")
+    def own_dir(path):
+        st = path.lstat()
+        require_fixture(stat.S_ISDIR(st.st_mode) and st.st_uid == u.pw_uid
+                        and not st.st_mode & 0o022, "WELCOME_CONFIG")
+    own_dir(home)
+    directory = home.resolve(strict=True) / ".config"
+    if not os.path.lexists(directory):
+        directory.mkdir(mode=0o700)
+        os.chown(directory, u.pw_uid, u.pw_gid, follow_symlinks=False)
+    own_dir(directory)
+    welcome = directory / "plasma-welcomerc"
+    data = b"[General]\nLastSeenVersion=6.8.0\nShowUpdatePage=false\nLiveEnvironment=false\n"
+    with welcome.open("xb") as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.write(data)
+        f.flush()
+        os.fchown(f.fileno(), u.pw_uid, u.pw_gid)
+        os.fsync(f.fileno())
+    read("/usr/sbin/restorecon", str(directory), str(welcome))
+    st = welcome.lstat()
+    require_fixture(stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o600
+                    and st.st_uid == u.pw_uid and st.st_gid == u.pw_gid
+                    and st.st_nlink == 1 and welcome.read_bytes() == data, "WELCOME_CONFIG")
+try:
+    seed_welcome()
+except (OSError, subprocess.SubprocessError, ValueError):
+    require_fixture(False, "WELCOME_CONFIG")
 updated = config.replace(b"[Autologin]\n",
                          b"[Autologin]\nUser=duskkiosk\nSession=plasma.desktop\nRelogin=false\n", 1)
 require_fixture(updated != config, "CONFIG_SECTION")
@@ -107,7 +140,7 @@ emit("FIXTURE_READY")
 '''
 # Observe from the test account, not from a shell pretending to be a login.
 PROBES = ("USER_SESSION", "LOCAL_SEAT", "PLM_SERVICE", "RUNTIME", "WAYLAND_SOCKET",
-          "SESSION_BUS", "KWIN", "SHELL", "REPEATED_SESSION")
+          "SESSION_BUS", "KWIN", "SHELL", "KWIN_OUTPUT", "SHELL_LAYOUT", "WELCOME_ABSENT", "REPEATED_SESSION")
 UNIT_STATES = ("ACTIVE", "INACTIVE", "FAILED", "MISSING", "MASKED", "PENDING", "UNKNOWN")
 # These are timeout diagnostics, never evidence that a session succeeded.
 STARTUP = ("LOGINCTL_LIST", "LOGINCTL_SHOW", "USER_ROW_LOST") + tuple(
@@ -165,7 +198,7 @@ def wayland():
     return any(re.fullmatch(r"wayland-\d+", p.name) and p.is_socket() and
                p.stat().st_uid == u.pw_uid for p in runtime.glob("wayland-*"))
 def bus(*args):
-    return read("/usr/bin/busctl","--user","--timeout=12s","--no-pager","call",*args)
+    return read("/usr/bin/busctl","--user","--timeout=12s","--no-pager","--auto-start=no","call",*args)
 def live(name, path, exe):
     addr = ["org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus"]
     pid = bus(*addr, "GetConnectionUnixProcessID", "s", name)
@@ -174,6 +207,32 @@ def live(name, path, exe):
     if proc.stat().st_uid != u.pw_uid or (proc/"comm").read_text().strip() != exe: return False
     bus(name, path, "org.freedesktop.DBus.Peer", "Ping")
     return bus(*addr, "GetConnectionUnixProcessID", "s", name) == pid
+# KDE 6.8: read the current KWin output and shell containments without changing
+# the layout or starting a missing service. Never print connector or app data.
+# This proves shell state only. The host must still inspect the actual scanout.
+def has_output():
+    value = bus("org.kde.KWin", "/KWin", "org.kde.KWin", "activeOutputName")
+    return re.fullmatch(r's "(?![Pp]laceholder)[A-Za-z0-9_.-]{1,80}"', value) is not None
+LAYOUT_QUERY = (
+    'var ds = desktops(), found = false; '
+    'for (var i = 0; i < ds.length; ++i) { '
+    'if (ds[i].screen === 0 && ds[i].wallpaperPlugin === "org.kde.image") found = true; } '
+    'print(screenCount === 1 && found && panelIds.length > 0 ? "READY" : "WAIT");'
+)
+def shell_layout():
+    return bus("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell",
+               "evaluateScript", "s", LAYOUT_QUERY) == 's "READY"'
+def no_welcome():
+    # Check only a fixed process name in the disposable test account.
+    for entry in P("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if entry.stat().st_uid == u.pw_uid and (entry/"comm").read_text().strip() == "plasma-welcome":
+                return False
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return True
 def ready():
     global waiting, login_op
     login_op = None
@@ -193,6 +252,12 @@ def ready():
         reached("KWIN")
         if not live("org.kde.plasmashell","/PlasmaShell","plasmashell"): return None
         reached("SHELL")
+        if not has_output(): return None
+        reached("KWIN_OUTPUT")
+        if not shell_layout(): return None
+        reached("SHELL_LAYOUT")
+        if not no_welcome(): return None
+        reached("WELCOME_ABSENT")
         return sid
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -279,8 +344,8 @@ check(secure(), "STILL_ENFORCING")
 emit("FRAME_READY")
 # Plasma can answer D-Bus before the desktop reaches the display. Keep
 # verifying this same local session while the host samples the one head.
-for _ in range(5):
-    time.sleep(50)
+for _ in range(4):
+    time.sleep(45)
     if ready() != current or not secure():
         check(False, "SESSION_STABLE")
 emit("SESSION_STABLE")
@@ -337,6 +402,8 @@ def markers(raw, nonce, final=False):
                 raise Failure("NOT_READY_" + allowed[allowed.index(token[7:])])
         if i == STAGES.index("FRESH_OVERLAY") and token == "REJECT_FEDORA_CONFIG":
             raise Failure("SETUP_FEDORA_CONFIG")
+        if i == STAGES.index("FIXTURE_READY") and token == "REJECT_WELCOME_CONFIG":
+            raise Failure("SETUP_WELCOME_CONFIG")
         if i == STAGES.index("FIXTURE_READY") and token == "REJECT_CONFIG_SECTION":
             raise Failure("SETUP_CONFIG_SECTION")
         need(token == STAGES[i], "NO_" + STAGES[i])
@@ -371,9 +438,9 @@ def frame_check(buf):
     return w, h, hashlib.sha256(buf).hexdigest()
 
 
-# The guest remains logged in for at least 250s after FRAME_READY. Recheck
+# The guest remains logged in for at least 180s after FRAME_READY. Recheck
 # the same seat, live KWin/shell and enforcing mode around this whole window.
-OFFSETS = (0, 60, 130, 215)
+OFFSETS = (0, 45, 95, 145)
 SHOTS = tuple(f"screendump-{i}" for i in range(1, len(OFFSETS)+1))
 REPLIES = ("qmp_capabilities", "cont") + SHOTS
 
@@ -408,11 +475,31 @@ def acknowledgments(data, sent, final=False):
     return count
 
 
+def peripheral_detail(frame, w, h):
+    # Call only on a validated P6 frame. A colourful centred window on an
+    # otherwise empty screen passes the global palette test. Require detail
+    # in two separated strips so a lone cursor cannot rescue it. This only
+    # rejects poor candidates; the final image still needs visual review.
+    start = len(frame) - 3*w*h
+    def varied(x0, x1, y0, y1):
+        colours = set()
+        for y in range(h*y0//100, h*y1//100, 4):
+            for x in range(w*x0//100, w*x1//100, 4):
+                i = start + 3*(y*w + x)
+                colours.add(frame[i:i+3])
+                if len(colours) > 4:
+                    return True
+        return False
+    bands = ((2, 8, 15, 85), (92, 98, 15, 85), (30, 70, 0, 6), (30, 70, 92, 100))
+    return sum(varied(*band) for band in bands) >= 2
+
+
 def pick_frame(work):
-    # Inspect every candidate; only blankness is retryable. Prefer the latest
-    # nonblank capture, not the first splash. Never print paths, samples or
-    # unselected hashes. TemporaryDirectory removes all four private files.
+    # Inspect every candidate. Only blank or flat-surround frames may be
+    # skipped; malformed or unsafe files always abort the entire attempt.
+    # Never print paths, samples or unselected hashes.
     chosen = None
+    reason = "BLANK_FRAME"
     for i in range(1, len(SHOTS)+1):
         path = work / f"desktop-{i}.ppm"
         try:
@@ -427,13 +514,16 @@ def pick_frame(work):
             frame = source.read(st.st_size + 1)
             need(len(frame) == st.st_size, "FRAME_SIZE")
         try:
-            frame_check(frame)
+            w, h, _ = frame_check(frame)
         except Failure as error:
             if str(error) != "BLANK_FRAME":
                 raise
         else:
-            chosen = frame
-    need(chosen is not None, "BLANK_FRAME")
+            if peripheral_detail(frame, w, h):
+                chosen = frame
+            else:
+                reason = "FLAT_SURROUND"
+    need(chosen is not None, reason)
     return chosen
 
 
@@ -475,7 +565,7 @@ def run_guest(work, nonce):
                         if count == len(REPLIES):
                             witnessed = True
                         elif (sent < len(SHOTS) and count == sent + 2 and
-                              OFFSETS[sent] <= now - start < 250 and
+                              OFFSETS[sent] <= now - start < 180 and
                               (last is None or now - last >= 40)):
                             name = f"desktop-{sent+1}.ppm"
                             need(not os.path.lexists(work / name), "FRAME_MISSING")

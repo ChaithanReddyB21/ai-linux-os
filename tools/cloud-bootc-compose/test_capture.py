@@ -34,8 +34,8 @@ class Monitor:
         self.frames = frames
         self.t = 0
         self.ready = 6
-        self.stable = 256
-        self.end = 264
+        self.stable = 186
+        self.end = 194
         self.shots = []
         self.captures = []
         self.wire = []
@@ -206,7 +206,7 @@ class QMPContract(unittest.TestCase):
                          ["qmp_capabilities", "cont", "screendump-1", "screendump-2", "screendump-3", "screendump-4"])
         self.assertEqual(self.monitor.captures, [dict(filename=f'desktop-{i}.ppm', device='dusk-screen', head=0)
                                               for i in range(1,5)])
-        for t, offset in zip(self.monitor.shots, (0, 60, 130, 215), strict=True):
+        for t, offset in zip(self.monitor.shots, (0, 45, 95, 145), strict=True):
             self.assertGreaterEqual(t, self.monitor.ready + offset)
             self.assertLessEqual(t, self.monitor.ready + offset + 5)
             self.assertLess(t, self.monitor.stable)
@@ -241,7 +241,28 @@ class QMPContract(unittest.TestCase):
             with self.subTest(case=case):
                 self.rejected(case)
 
-    def test_only_blank_is_retryable(self):
+    def test_colourful_window_on_empty_background_is_not_a_desktop(self):
+        window = bytearray(BLANK)
+        for y in range(120, 420):
+            i = len(HEAD) + 3*(800*y + 180)
+            window[i:i+3*440] = A[i:i+3*440]
+        centred = bytes(window)
+        self.assertEqual(p.frame_check(centred)[:2], (800, 540))
+        self.assertEqual(self.rejected(frames=(centred,) * 4), "FLAT_SURROUND")
+        self.assertEqual(self.rejected(frames=(BLANK, centred, BLANK, BLANK)), "FLAT_SURROUND")
+        self.assertTrue(self.execute((BLANK, centred, A, centred)) == A)
+        self.assertTrue(self.execute((centred, B, A, B)) == B)
+
+    def test_a_single_detailed_strip_is_not_enough(self):
+        frame = bytearray(BLANK)
+        # Small patches on opposite sides of the screen.
+        for x in (20, 740):
+            for y in range(100, 124):
+                i = len(HEAD) + 3*(800*y + x)
+                frame[i:i+3*40] = A[i:i+3*40]
+            self.assertEqual(p.peripheral_detail(bytes(frame), 800, 540), x == 740)
+
+    def test_invalid_frame_is_never_retryable(self):
         for invalid in (A[:-1], A + b"x", b"P3\n800 540\n255\n" + A[len(HEAD):],
                         b"P6\n640 480\n255\n" + b"z" * (640 * 480 * 3)):
             for i in range(4):

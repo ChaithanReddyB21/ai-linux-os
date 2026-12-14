@@ -13,6 +13,67 @@ def serial(tag, values, nonce=NONCE):
     return ''.join(tag + ':' + nonce + ':' + item + '\r\n' for item in values).encode()
 
 class Observer(unittest.TestCase):
+    def test_fresh_welcome_seed_is_private_and_exclusive(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import os
+        src = p.SETUP[p.SETUP.index('def seed_welcome():'):p.SETUP.index('updated = config.replace')]
+        self.assertLess(p.SETUP.index('"NEW_LOCKED_USER"'),p.SETUP.index(src))
+        self.assertLess(p.SETUP.index(src),p.SETUP.index('emit("FIXTURE_READY")'))
+        for case in ('new', 'skel', 'wrong-home', 'bad-mode', 'file', 'link', 'directory-link', 'relabel'):
+            with self.subTest(case=case), TemporaryDirectory() as root:
+                home = Path(root, 'var/home/duskkiosk')
+                home.mkdir(parents=True, mode=0o700)
+                directory = home / '.config'
+                welcome = directory / 'plasma-welcomerc'
+                target = Path(root, 'other')
+                target.mkdir()
+                if case == 'directory-link':
+                    directory.symlink_to(target)
+                elif case != 'new':
+                    directory.mkdir(mode=0o700)
+                if case == 'link': welcome.symlink_to(target/'untouched')
+                if case == 'file': welcome.write_bytes(b'untouched')
+                if case == 'bad-mode': directory.chmod(0o777)
+                def require(ok, reason):
+                    if not ok: raise p.Failure(reason)
+                calls = []
+                def read(*args):
+                    calls.append(args)
+                    if case == 'relabel': raise PermissionError('PRIVATE')
+                u = types.SimpleNamespace(pw_uid=os.getuid(),pw_gid=os.getgid(),
+                                          pw_dir='/other' if case == 'wrong-home' else '/var/home/duskkiosk')
+                ns = dict(os=os, stat=stat, user='duskkiosk', u=u, read=read, subprocess=p.subprocess,
+                          P=lambda path: Path(root, path.lstrip('/')), require_fixture=require)
+                if case in ('new','skel'):
+                    exec(compile(src, '<seed>', 'exec'), ns)
+                    self.assertEqual(calls, [('/usr/sbin/restorecon', str(directory), str(welcome))])
+                    self.assertEqual(stat.S_IMODE(welcome.stat().st_mode),0o600)
+                    self.assertEqual(welcome.read_bytes(), b'[General]\nLastSeenVersion=6.8.0\nShowUpdatePage=false\nLiveEnvironment=false\n')
+                else:
+                    with self.assertRaisesRegex(p.Failure,'^WELCOME_CONFIG$'):
+                        exec(compile(src, '<seed>', 'exec'), ns)
+                    self.assertEqual(list(target.iterdir()), [])
+                    if case == 'file': self.assertEqual(welcome.read_bytes(), b'untouched')
+
+    def test_welcome_absence_is_account_scoped(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import os
+        ns = self.startup(None)
+        with TemporaryDirectory() as root:
+            ns['P'] = lambda name: Path(root)
+            proc = Path(root, '31')
+            proc.mkdir()
+            ns['u'].pw_uid = os.getuid()
+            self.assertTrue(ns['no_welcome']()) # exited during the scan
+            (proc/'comm').write_text('plasmashell\n')
+            self.assertTrue(ns['no_welcome']())
+            (proc/'comm').write_text('plasma-welcome\n')
+            self.assertFalse(ns['no_welcome']())
+            ns['u'].pw_uid += 1
+            self.assertTrue(ns['no_welcome']())
+
     def test_scope(self):
         unit = p.make_unit(NONCE, False)
         for option in ['ProtectSystem=strict', 'ProtectHome=read-only',
@@ -87,7 +148,10 @@ class Observer(unittest.TestCase):
                   subprocess=p.subprocess, re=re, read=read, user='duskkiosk', u=types.SimpleNamespace(pw_uid=1000))
         exec(compile(src, '<observer>', 'exec'), ns)
         ns['live'] = lambda name, path, exe: failure != ('KWIN' if exe == 'kwin_wayland' else 'SHELL')
+        ns['no_welcome'] = lambda: failure != 'WELCOME_ABSENT'
         ns['wayland'] = lambda: failure != 'WAYLAND_SOCKET'
+        ns['has_output'] = lambda: failure != 'KWIN_OUTPUT'
+        ns['shell_layout'] = lambda: failure != 'SHELL_LAYOUT'
         result = io.StringIO()
         with contextlib.redirect_stdout(result):
             for failure in p.PROBES[:-1]:
@@ -114,6 +178,35 @@ class Observer(unittest.TestCase):
                   re=re, read=read, user='duskkiosk', u=types.SimpleNamespace(pw_uid=1000))
         exec(compile(src, '<observer>', 'exec'), ns)
         return ns
+
+    def test_kwin_output(self):
+        def read(*args):
+            self.assertIn('--auto-start=no', args)
+            self.assertEqual(args[-4:], ('org.kde.KWin','/KWin','org.kde.KWin','activeOutputName'))
+            return reply
+        ns = self.startup(read)
+        for reply in ['s "Virtual-1"', 's "Virtual-2"']:
+            self.assertTrue(ns['has_output']())
+        for reply in ['', 's ""', 's "Placeholder-1"', 's "placeholder"', 's "PRIVATE PATH"',
+                      's "Virtual-1" trailing', 'u 0', 's "Virtual-1"\\ns "UNKNOWN"']:
+            self.assertFalse(ns['has_output']())
+
+    def test_shell_layout_query(self):
+        def read(*args):
+            self.assertIn('--auto-start=no', args)
+            self.assertEqual(args[-6:-1], ('org.kde.plasmashell','/PlasmaShell','org.kde.PlasmaShell',
+                                          'evaluateScript','s'))
+            self.assertEqual(args[-1], ns['LAYOUT_QUERY'])
+            return reply
+        ns = self.startup(read)
+        for token in ['desktops()', 'screen === 0', 'org.kde.image', 'screenCount === 1',
+                      'panelIds.length > 0']:
+            self.assertIn(token, ns['LAYOUT_QUERY'])
+        for reply in ['', 's ""', 's "WAIT"', 's "READY" trailing', 'u 1', 'b true',
+                      's "READY PRIVATE"', 's "READY"\\ns "UNKNOWN"']:
+            self.assertFalse(ns['shell_layout']())
+        reply = 's "READY"'
+        self.assertTrue(ns['shell_layout']())
 
     def test_login_client_and_loss(self):
         def read(cmd, op, *args):
