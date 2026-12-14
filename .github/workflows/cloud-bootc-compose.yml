@@ -1,4 +1,4 @@
-name: Dusk bootc QCOW2 disposable build
+name: Dusk temporary QCOW2 build and installed UEFI tests
 on:
   push:
     branches: [cloud-bootc-compose]
@@ -16,9 +16,9 @@ jobs:
       github.event.repository.fork == false && github.event.deleted == false &&
       github.actor == 'ChaithanReddyB21' && github.triggering_actor == 'ChaithanReddyB21'
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 90
     steps:
-      - name: Build a temporary Dusk disk and check its structure
+      - name: Build a temporary Dusk disk and test two offline boots
         env:
           HOSTING: ${{ runner.environment }}
           GIT_TERMINAL_PROMPT: '0'
@@ -64,7 +64,7 @@ jobs:
           git init -q src
           cd src
           timeout 90 git -c credential.helper= fetch --no-tags --depth=1 \
-            https://github.com/ChaithanReddyB21/ai-linux-os.git "$source_sha" "$plan_sha"
+            https://github.com/ChaithanReddyB21/ai-linux-os.git "$source_sha" "$plan_sha" "$GITHUB_SHA"
           git checkout -q --detach "$source_sha"
           [[ "$(git rev-parse HEAD)" == "$source_sha" ]]
           git show "$plan_sha:tools/cloud-bootc-plan/validate.py" > "$work/validate.py"
@@ -74,6 +74,12 @@ jobs:
           tag=localhost/ai-linux-os:dev-121b2bc29264ef4a
           [[ $(python3 -I -B os/build.py check | awk '{print $NF}') == "$tag" ]]
           echo 'PASS PINNED_DUSK_SOURCE' >&3
+
+          gate=BOOT_CHECK_SOURCE
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/boot.py" > "$work/boot.py"
+          echo '656235b30fa06a622f5b7676fb1bae416bf25f2e728ec80432578bc48c987c76  ../boot.py' | sha256sum --check --status
+          [[ -r /usr/share/OVMF/OVMF_CODE_4M.fd && -r /usr/share/OVMF/OVMF_VARS_4M.fd ]]
+          echo 'PASS PINNED_BOOT_CHECK' >&3
 
           gate=SOURCE_OCI_AND_LINT
           timeout -k 10s 800s python3 -I -B os/build.py image
@@ -118,7 +124,7 @@ jobs:
             -v "$work/cache:/var/cache/image-builder/store:rw" \
             --entrypoint /usr/bin/image-builder "$builder" \
             build qcow2 --bootc-ref "$tag" --bootc-default-fs ext4 \
-            --output-dir /output --with-manifest --progress=verbose > "$work/build.log" 2>&1; then
+            --output-dir /output/dusk --output-name dusk --with-manifest --progress=verbose > "$work/build.log" 2>&1; then
             # Only allowlisted diagnostic identifiers; no arbitrary log output.
             python3 -I -B - "$work/build.log" >&3 <<'PY'
           import re, sys
@@ -145,35 +151,48 @@ jobs:
             exit 1
           fi
           echo 'PASS IMAGE_BUILDER_COMPOSE' >&3
-          gate=EXPORTED_FILE_SELECTION
+          gate=POST_BUILD_SOURCE_ID
           [[ $(inspect_id "$tag") == "$iid" ]]
+          gate=EXPORTED_FILE_SELECTION
           # Review exactly one pair of regular, independent, non-linked outputs.
-          sudo -n python3 -I -B - "$work/out" "$(id -u)" <<'PY'
-          import os, re, sys
+          sudo -n python3 -I -B - "$work/out" "$(id -u)" >&3 <<'PY'
+          import os, sys
           from pathlib import Path
           out = Path(sys.argv[1])
           uid = int(sys.argv[2])
-          def need(ok):
+          def need(ok, label):
               if not ok:
+                  print("EXPORT_REJECT", label, flush=True)
                   sys.exit(1)
-          need(out.resolve() == out and out.stat().st_uid == uid)
-          folder, = out.iterdir()
-          need(folder.resolve() == folder and folder.is_dir())
-          need(re.fullmatch('bootc-[a-zA-Z0-9_.-]+-qcow2-x86_64', folder.name))
-          q = folder / (folder.name + '.qcow2')
-          m = folder / (folder.name + '.osbuild-manifest.json')
-          need(set(folder.iterdir()) == {q, m})
-          for file in (q, m):
-              need(file.resolve() == file and file.is_file() and file.stat().st_nlink == 1)
-          need(1 << 30 < q.stat().st_size < 1 << 36 and 0 < m.stat().st_size <= 1 << 20)
+          need(out.resolve() == out and out.stat().st_uid == uid, "OUT_OWNER_OR_PATH")
+          folder = out / "dusk"
+          entries = set(out.iterdir())
+          need(len(entries) == 1, "ROOT_COUNT")
+          need(entries == {folder}, "ROOT_NAME")
+          need(folder.resolve() == folder and folder.is_dir(), "FOLDER_TYPE")
+          q, m, aux = (folder / name for name in
+                       ("dusk.qcow2", "dusk.osbuild-manifest.json", "dusk.progress"))
+          entries = set(folder.iterdir())
+          need(q in entries, "QCOW2_NAME")
+          need(m in entries, "MANIFEST_NAME")
+          need(entries in ({q, m}, {q, m, aux}), "UNEXPECTED_OUTPUT")
+          for file in entries:
+              need(file.resolve() == file and file.is_file() and file.stat().st_nlink == 1
+                   and file.stat().st_dev == out.stat().st_dev, "FILE_TYPE_OR_LINK")
+          if aux in entries:
+              need(aux.stat().st_size <= 1 << 20, "PROGRESS_SIZE")
+          need(q.stat().st_size > 1 << 30, "QCOW2_AT_MOST_1G")
+          need(q.stat().st_size < 1 << 36, "QCOW2_AT_LEAST_64G")
+          need(0 < m.stat().st_size <= 1 << 20, "MANIFEST_SIZE")
           with q.open('rb') as f:
-              need(f.read(4) == b'QFI\xfb')
+              need(f.read(4) == b'QFI\xfb', "QCOW2_MAGIC")
           for p in (q, m, folder):
               os.chown(p, uid, -1, follow_symlinks=False)
               p.chmod(0o500 if p == folder else 0o400)
+          print("PASS EXACT_DUSK_EXPORT_PAIR")
           PY
-          disk=("$work"/out/*/*.qcow2)
-          manifest=("$work"/out/*/*.osbuild-manifest.json)
+          disk="$work/out/dusk/dusk.qcow2"
+          manifest="$work/out/dusk/dusk.osbuild-manifest.json"
           gate=COMPOSED_MANIFEST
           timeout 10 python3 -I -B "$work/validate.py" "$manifest" "sha256:$iid"
           echo 'PASS RECHECKED_ACTUAL_GPT_ESP_AND_LABEL_STAGES' >&3
@@ -191,4 +210,12 @@ jobs:
           hash=$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)
           [[ "$hash" =~ ^[a-f0-9]{64}$ ]]
           echo "PASS DISK_SHA256 $hash" >&3
-          echo 'PASS EPHEMERAL_ONLY_NO_UPLOAD_NO_BOOT_CLAIM' >&3
+          gate=BOOT_FREE_SPACE
+          [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
+          gate=TWO_COLD_BOOTS
+          # An unprivileged guest process: no sudo, no added groups or device permission changes.
+          # The VM has no networking or host shares. If KVM is not usable, select TCG.
+          mkdir -m 700 "$work/boot-home"
+          timeout -k 30s 1800s env -i PATH=/usr/bin:/bin HOME="$work/boot-home" \
+            /usr/bin/python3 -I -B "$work/boot.py" "$disk" >&3 2>&1
+          echo 'PASS EPHEMERAL_ONLY_NO_UPLOAD' >&3

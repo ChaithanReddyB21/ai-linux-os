@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Two offline UEFI boots of a trusted Dusk build. This is not an installer.
+
+Only the temporary overlay and a private copy of OVMF variables are writable.
+The fixed non-admin probe is supplied by systemd's test-VM credential interface;
+no account, credential secret, login, system unit or agent is baked into the disk.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+OVMF = Path("/usr/share/OVMF")
+# No guest shell, host mounts, network, direct kernel or keyboard shortcuts.
+# No assertions: even an optimized interpreter must enforce every check.
+PROBE = r'''
+import hashlib, json, os, pathlib, platform, subprocess, time, uuid
+P = pathlib.Path
+nonce, phase = "NONCE_HERE", PHASE_HERE
+
+def emit(token):
+    print("DUSK:" + nonce + ":" + str(phase) + ":" + token, flush=True)
+
+def need(check, stage):
+    if not check:
+        emit("FAIL_" + stage)
+        raise SystemExit(1)
+    emit(stage)
+
+def enforcing():
+    return (P("/sys/fs/selinux/enforce").read_text().strip() == "1"
+            and subprocess.check_output(["/usr/sbin/getenforce"], timeout=20).strip() == b"Enforcing")
+
+def digest(path):
+    return hashlib.sha256(P(path).read_bytes()).hexdigest()
+
+def root_disk(path):
+    # On ostree/composefs, / can itself be a read-only composed view.
+    # Verify the ext4 backing sysroot and writable persistent state instead.
+    dev = os.stat(path).st_dev
+    name = str(os.major(dev)) + ":" + str(os.minor(dev))
+    disk = (P("/sys/dev/block") / name).resolve(strict=True)
+    if disk.parent.name != "vda" or not (disk / "partition").is_file():
+        return False
+    fs = subprocess.check_output(["/usr/bin/findmnt", "-nro", "FSTYPE", "-T", path], timeout=20)
+    return fs.strip() == b"ext4"
+
+def active(unit):
+    return subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", unit],
+                          timeout=15).returncode == 0
+
+print("", flush=True)
+emit("START")
+need(os.geteuid() != 0 and not any(int(l.split()[1], 16) for l in
+     P("/proc/self/status").read_text().splitlines() if l.startswith("CapEff:")), "NONADMIN")
+need(P("/sys/firmware/efi").is_dir(), "UEFI")
+need(platform.freedesktop_os_release()["ID"] == "fedora" and
+     P("/run/ostree-booted").exists(), "FEDORA_OSTREE")
+need(enforcing(), "ENFORCING")
+state = P(os.environ["STATE_DIRECTORY"])
+need(root_disk("/sysroot") and root_disk(str(state)), "INSTALLED_EXT4")
+manifest = P("/usr/lib/ai-linux-os/BUILD-INFO.json")
+need(digest(manifest).startswith("121b2bc29264ef4a"), "PINNED_BUILD")
+assets = json.loads(manifest.read_bytes())["sources"]
+paths = {
+    "ai-linux-os": "/usr/bin/ai-linux-os",
+    "ai-linux-os.desktop": "/usr/share/applications/ai-linux-os.desktop",
+    "desktop/plasma/ai-linux-os-agent-desk.desktop": "/usr/share/applications/ai-linux-os-agent-desk.desktop",
+    "desktop/plasma/layout.js": "/usr/share/ai-linux-os/dusk/layout.js",
+    "desktop/plasma/Dusk.png": "/usr/share/ai-linux-os/dusk/Dusk.png",
+}
+for k in assets:
+    if k.startswith("payload/"):
+        paths[k] = "/usr/lib/ai-linux-os/" + k.removeprefix("payload/")
+need(set(paths) == set(assets) - {"Containerfile"} and
+     all(digest(p) == assets[n] for n,p in paths.items()), "DUSK_INTEGRITY")
+for p in ("/usr/bin/ai-linux-os", "/usr/share/ai-linux-os/dusk/Dusk.png"):
+    label = os.getxattr(p, "security.selinux").rstrip(b"\0").split(b":")
+    if len(label) < 3 or label[2] in (b"", b"unlabeled_t"):
+        raise SystemExit(1)
+emit("APP_LABELS")
+help_text = subprocess.check_output(["/usr/bin/ai-linux-os", "--help"], timeout=60)
+need(b"--open-agent-desk" in help_text.split(), "WORKBENCH_CLI")
+boot = str(uuid.UUID(P("/proc/sys/kernel/random/boot_id").read_text().strip()))
+marker = state / "proof"
+if phase == 1:
+    with marker.open("x") as f:
+        f.write(nonce + ":" + boot)
+        f.flush()
+        os.fsync(f.fileno())
+    d = os.open(state, os.O_DIRECTORY)
+    os.fsync(d)
+    os.close(d)
+    emit("WROTE_MARKER")
+else:
+    old_nonce, old_boot = marker.read_text().split(":")
+    need(old_nonce == nonce and str(uuid.UUID(old_boot)) != boot, "RESTORED_MARKER")
+    emit("PRIOR:" + old_boot)
+emit("BOOT:" + boot)
+# A running display manager is not a logged-in user or proof of visible Plasma.
+until = time.monotonic() + 75
+while time.monotonic() < until:
+    if active("graphical.target") and active("display-manager.service"):
+        emit("DISPLAY_MANAGER_ACTIVE")
+        break
+    time.sleep(3)
+else:
+    emit("DISPLAY_MANAGER_UNCONFIRMED")
+need(enforcing(), "STILL_ENFORCING")
+emit("DONE")
+'''
+
+class Failure(Exception):
+    pass
+
+
+def need(ok, msg):
+    if not ok:
+        raise Failure(msg)
+
+
+def probe_unit(nonce, phase):
+    need(re.fullmatch("[0-9a-f]{32}", nonce) and phase in (1, 2), "invalid challenge")
+    script = PROBE.replace("NONCE_HERE", nonce).replace("PHASE_HERE", str(phase))
+    return """[Unit]
+Description=Dusk ephemeral installed disk probe
+ConditionPathExists=!/etc/initrd-release
+After=local-fs.target
+SuccessAction=poweroff
+FailureAction=poweroff
+[Service]
+Type=exec
+DynamicUser=yes
+User=dusk-check
+StateDirectory=dusk-check-%s
+StateDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+StandardInput=data
+StandardInputData=%s
+StandardOutput=tty
+TTYPath=/dev/ttyS1
+StandardError=journal
+ExecStart=/usr/bin/python3 -I -B -
+""" % (nonce, base64.b64encode(script.encode()).decode())
+
+
+def credential(name, value):
+    payload = base64.b64encode(value.encode()).decode()
+    return ["-smbios", "type=11,value=io.systemd.credential.binary:" + name + "=" + payload]
+
+
+def vm_args(accel, nonce, phase):
+    need(accel in ("kvm", "tcg"), "unknown accelerator")
+    return [
+        "qemu-system-x86_64", "-no-user-config", "-nodefaults",
+        "-machine", "q35", "-accel", accel, "-cpu", "host" if accel == "kvm" else "max",
+        "-smp", "2", "-m", "4096", "-display", "none", "-device", "virtio-vga",
+        "-nic", "none", "-serial", "null", "-serial", "file:serial",
+        "-S", "-qmp", "stdio", "-no-reboot",
+        "-drive", "if=pflash,unit=0,format=raw,readonly=on,file=code.fd",
+        "-drive", "if=pflash,unit=1,format=raw,file=vars.fd",
+        "-drive", "if=none,format=qcow2,file=overlay.qcow2,id=disk",
+        "-device", "virtio-blk-pci,drive=disk,bootindex=1",
+        *credential("systemd.extra-unit.dusk-check.service", probe_unit(nonce, phase)),
+        *credential("systemd.unit-dropin.multi-user.target", "[Unit]\nWants=dusk-check.service\n"),
+    ]
+
+
+def validate_markers(serial, nonce, phase, prior):
+    prefix = "DUSK:" + nonce + ":" + str(phase) + ":"
+    toks = [s[len(prefix):] for s in serial.splitlines() if s.startswith(prefix)]
+    # Fixed non-private values only; never echo arbitrary guest or monitor text.
+    expected = ["START", "NONADMIN", "UEFI", "FEDORA_OSTREE", "ENFORCING",
+                "INSTALLED_EXT4", "PINNED_BUILD", "DUSK_INTEGRITY", "APP_LABELS", "WORKBENCH_CLI"]
+    expected += ["WROTE_MARKER"] if phase == 1 else ["RESTORED_MARKER", "PRIOR:" + prior]
+    for i, item in enumerate(expected):
+        need(i < len(toks) and toks[i] == item, "no verified " + item.split(":")[0])
+    tail = toks[len(expected):]
+    need(len(tail) == 4 and re.fullmatch(
+        r"BOOT:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", tail[0]),
+        "missing or malformed boot evidence")
+    boot_id = tail[0][5:]
+    need(boot_id != prior, "not a new boot")
+    need(tail[1] in ("DISPLAY_MANAGER_ACTIVE", "DISPLAY_MANAGER_UNCONFIRMED")
+         and tail[2:] == ["STILL_ENFORCING", "DONE"], "incomplete boot evidence")
+    return boot_id, tail[1]
+
+
+def validate_shutdown(log, rc, errors=b""):
+    need(not errors.strip(), "QEMU emitted host diagnostics; review required")
+    events = [json.loads(line) for line in log.splitlines() if line.strip()]
+    need(rc == 0 and events and "QMP" in events[0], "QEMU exit or greeting invalid")
+    need(not any("error" in m or m.get("event") in ("GUEST_PANICKED", "WATCHDOG",
+                                                   "BLOCK_IO_ERROR", "BLOCK_IMAGE_CORRUPTED")
+                 for m in events), "QMP failure")
+    stops = [m["data"] for m in events if m.get("event") == "SHUTDOWN"]
+    need(len(stops) == 1 and stops[0].get("guest") is True
+         and stops[0].get("reason") == "guest-shutdown", "no guest-initiated poweroff")
+
+
+def start(work, accel, nonce, phase, prior):
+    serial = work / "serial"
+    serial.write_bytes(b"")
+    before = time.monotonic()
+    print(f"BOOT {phase}: starting UEFI {accel}", flush=True)
+    with (work / "monitor").open("wb") as stream, (work / "errors").open("wb") as errors:
+        p = subprocess.Popen(vm_args(accel, nonce, phase), cwd=work, stdin=subprocess.PIPE,
+                             stdout=stream, stderr=errors)
+        try:
+            p.stdin.write(b'{"execute":"qmp_capabilities"}\n{"execute":"cont"}\n')
+            p.stdin.flush()
+            deadline = before + (300 if accel == "kvm" else 720)
+            while p.poll() is None:
+                if time.monotonic() >= deadline:
+                    need(serial.stat().st_size < 65536, "excessive serial volume")
+                    validate_markers(serial.read_text(encoding="ascii", errors="replace"),
+                                     nonce, phase, prior)
+                    raise Failure("guest poweroff timeout after probe completion")
+                need(serial.stat().st_size < 65536, "unexpected serial volume")
+                try:
+                    p.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            p.stdin.close()
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+    need(serial.stat().st_size < 65536, "excessive serial volume")
+    need(p.returncode == 0, "QEMU failed")
+    evidence = validate_markers(serial.read_text(encoding="ascii", errors="replace"), nonce, phase, prior)
+    validate_shutdown((work / "monitor").read_bytes(), p.returncode, (work / "errors").read_bytes())
+    print(f"PASS BOOT {phase}: UEFI FEDORA_OSTREE INSTALLED_EXT4 ENFORCING DUSK_INTEGRITY "
+          f"APP_LABELS WORKBENCH_CLI {evidence[1]} GUEST_POWEROFF {int(time.monotonic()-before)}s", flush=True)
+    return evidence[0]
+
+
+def check_header(disk):
+    need(disk.is_file() and not disk.is_symlink(), "expected a regular disk file")
+    with disk.open("rb") as f:
+        b = f.read(104)
+    need(len(b) == 104 and b[:4] == b"QFI\xfb", "expected QCOW2")
+    ver, backing, size = struct.unpack_from(">IQI", b, 4)
+    need(ver in (2, 3) and not backing and not size, "not standalone QCOW2")
+    need(ver == 2 or not (struct.unpack_from(">Q", b, 72)[0] & 4), "external data file")
+    need(not struct.unpack_from(">I", b, 32)[0], "encrypted image unsupported")
+
+
+def image(*args):
+    return subprocess.run(["qemu-img", *map(str, args)], timeout=180,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def verify(disk):
+    need(os.geteuid() != 0, "run as unprivileged VM owner")
+    check_header(disk)
+    disk = disk.resolve(strict=True)
+    info = json.loads(image("info", "-f", "qcow2", "--output=json", disk))
+    need(info["format"] == "qcow2" and "backing-filename" not in info
+         and not info.get("snapshots") and not info.get("encrypted")
+         and "data-file" not in info["format-specific"]["data"], "not standalone")
+    image("check", "-f", "qcow2", disk)
+    original = digest(disk)
+    nonce = secrets.token_hex(16)
+    accel = "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
+    with tempfile.TemporaryDirectory(prefix="dusk-check-", dir="/tmp") as folder:
+        work = Path(folder)
+        shutil.copyfile(OVMF / "OVMF_CODE_4M.fd", work / "code.fd")
+        shutil.copyfile(OVMF / "OVMF_VARS_4M.fd", work / "vars.fd")
+        overlay = work / "overlay.qcow2"
+        image("create", "-f", "qcow2", "-F", "qcow2", "-b", disk, overlay)
+        first = start(work, accel, nonce, 1, "")
+        image("check", "-f", "qcow2", overlay)
+        start(work, accel, nonce, 2, first)
+        image("check", "-f", "qcow2", overlay)
+    need(original == digest(disk), "base changed")
+    print("PASS TWO_COLD_BOOTS SAME_MARKER BASE_UNCHANGED", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("disk", type=Path, help="fresh powered-off Dusk QCOW2")
+    args = parser.parse_args()
+    try:
+        verify(args.disk)
+    except Failure as e:
+        sys.exit("FAIL: " + str(e))
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError) as e:
+        sys.exit("FAIL: " + type(e).__name__)
+
