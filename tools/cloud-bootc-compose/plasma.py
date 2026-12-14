@@ -109,19 +109,25 @@ def seed_welcome():
         directory.mkdir(mode=0o700)
         os.chown(directory, u.pw_uid, u.pw_gid, follow_symlinks=False)
     own_dir(directory)
-    welcome = directory / "plasma-welcomerc"
-    data = b"[General]\nLastSeenVersion=6.8.0\nShowUpdatePage=false\nLiveEnvironment=false\n"
-    with welcome.open("xb") as f:
-        os.fchmod(f.fileno(), 0o600)
-        f.write(data)
-        f.flush()
-        os.fchown(f.fileno(), u.pw_uid, u.pw_gid)
-        os.fsync(f.fileno())
-    read("/usr/sbin/restorecon", str(directory), str(welcome))
-    st = welcome.lstat()
-    require_fixture(stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o600
-                    and st.st_uid == u.pw_uid and st.st_gid == u.pw_gid
-                    and st.st_nlink == 1 and welcome.read_bytes() == data, "WELCOME_CONFIG")
+    # Keep autolock enabled, but let this offline test session cover the
+    # 950s readiness budget and the 180s stability window without input.
+    settings = (
+        ("plasma-welcomerc", b"[General]\nLastSeenVersion=6.8.0\nShowUpdatePage=false\nLiveEnvironment=false\n"),
+        ("kscreenlockerrc", b"[Daemon]\nAutolock=true\nTimeout=25\n"),
+    )
+    for name, data in settings:
+        target = directory / name
+        with target.open("xb") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(data)
+            f.flush()
+            os.fchown(f.fileno(), u.pw_uid, u.pw_gid)
+            os.fsync(f.fileno())
+        read("/usr/sbin/restorecon", str(directory), str(target))
+        st = target.lstat()
+        require_fixture(stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o600
+                        and st.st_uid == u.pw_uid and st.st_gid == u.pw_gid
+                        and st.st_nlink == 1 and target.read_bytes() == data, "WELCOME_CONFIG")
 try:
     seed_welcome()
 except (OSError, subprocess.SubprocessError, ValueError):
@@ -141,6 +147,8 @@ emit("FIXTURE_READY")
 # Observe from the test account, not from a shell pretending to be a login.
 PROBES = ("USER_SESSION", "LOCAL_SEAT", "PLM_SERVICE", "RUNTIME", "WAYLAND_SOCKET",
           "SESSION_BUS", "KWIN", "SHELL", "KWIN_OUTPUT", "SHELL_LAYOUT", "WELCOME_ABSENT", "REPEATED_SESSION")
+SEAT_MISMATCHES = ("USER", "NAME", "TYPE", "CLASS", "SEAT", "ACTIVE", "REMOTE", "STATE",
+                   "LOCKEDHINT", "LOCKED", "MISSING", "UNKNOWN")
 UNIT_STATES = ("ACTIVE", "INACTIVE", "FAILED", "MISSING", "MASKED", "PENDING", "UNKNOWN")
 # These are timeout diagnostics, never evidence that a session succeeded.
 STARTUP = ("LOGINCTL_LIST", "LOGINCTL_SHOW", "USER_ROW_LOST") + tuple(
@@ -159,6 +167,7 @@ os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + str(runtime / "bus")
 # Keep diagnostic progress separate from success evidence. A single failed
 # sample still resets stability, even when that stage passed on an earlier try.
 highest = 0
+seat_problem = "UNKNOWN"
 greeter_seen = False
 login_op = None
 waiting = probes[0]
@@ -170,7 +179,11 @@ def reached(name):
         highest += 1
     waiting = probes[min(idx + 1, len(probes) - 1)]
 def seat():
-    global login_op, greeter_seen
+    global login_op, greeter_seen, seat_problem
+    # Report the closest local candidate only; a concurrent manager session
+    # must not mask a locked Wayland seat or a wrong display-manager service.
+    best = -1
+    seat_problem = "UNKNOWN"
     login_op = "LOGINCTL_LIST"
     rows = read("/usr/bin/loginctl", "list-sessions", "--no-legend", "--no-pager")
     login_op = None
@@ -186,14 +199,26 @@ def seat():
         data = read("/usr/bin/loginctl","show-session",fields[0],"--no-pager")
         login_op = None
         vals = dict(line.split("=",1) for line in data.splitlines() if "=" in line)
-        if (all(vals.get(k)==v for k,v in {
-          "User":str(u.pw_uid),"Name":user,"Type":"wayland","Class":"user",
-          "Seat":"seat0","Active":"yes","Remote":"no","State":"active",
-          "LockedHint":"no"}.items())):
+        expected = {"User":str(u.pw_uid),"Name":user,"Type":"wayland","Class":"user",
+                    "Seat":"seat0","Active":"yes","Remote":"no","State":"active",
+                    "LockedHint":"no"}
+        mismatch = [k for k, v in expected.items() if vals.get(k) != v]
+        if not mismatch:
             reached("LOCAL_SEAT")
             if vals.get("Service") == "plasmalogin-autologin":
                 reached("PLM_SERVICE")
                 return fields[0]
+        score = len(expected) - len(mismatch)
+        if score > best:
+            best = score
+            if mismatch:
+                key = mismatch[0]
+                seat_problem = ("MISSING" if key not in vals else
+                                "LOCKED" if key == "LockedHint" and vals[key] == "yes"
+                                else key.upper())
+    if best == 9:
+        # Some other same-UID row may have reset waiting to LOCAL_SEAT.
+        reached("LOCAL_SEAT")
 def wayland():
     return any(re.fullmatch(r"wayland-\d+", p.name) and p.is_socket() and
                p.stat().st_uid == u.pw_uid for p in runtime.glob("wayland-*"))
@@ -321,6 +346,7 @@ def nologin():
     return state
 def timeout_reason():
     if login_op: return login_op
+    if waiting == "LOCAL_SEAT": return "LOCAL_SEAT_" + seat_problem
     if waiting != "USER_SESSION": return waiting
     if highest: return "USER_ROW_LOST"
     return ("NO_SESSION_GRAPHICS_" + unit_state("graphical.target") +
@@ -397,6 +423,11 @@ def markers(raw, nonce, final=False):
     for i, token in enumerate(tokens):
         need(i < len(STAGES), "EXTRA_MARKER")
         if i == STAGES.index("PLM_LOCAL_WAYLAND") and token.startswith("REJECT_"):
+            for label in SEAT_MISMATCHES:
+                if token == "REJECT_LOCAL_SEAT_" + label:
+                    # The prefix was checked above. Use only trusted constants.
+                    last = PROBES[len(probes)-1] if probes else "NONE"
+                    raise Failure("NOT_READY_LOCAL_SEAT_" + label + "_AFTER_" + last)
             allowed = PROBES + STARTUP
             if token[7:] in allowed:
                 raise Failure("NOT_READY_" + allowed[allowed.index(token[7:])])

@@ -20,12 +20,13 @@ class Observer(unittest.TestCase):
         src = p.SETUP[p.SETUP.index('def seed_welcome():'):p.SETUP.index('updated = config.replace')]
         self.assertLess(p.SETUP.index('"NEW_LOCKED_USER"'),p.SETUP.index(src))
         self.assertLess(p.SETUP.index(src),p.SETUP.index('emit("FIXTURE_READY")'))
-        for case in ('new', 'skel', 'wrong-home', 'bad-mode', 'file', 'link', 'directory-link', 'relabel'):
+        for case in ('new', 'skel', 'wrong-home', 'bad-mode', 'file', 'link', 'directory-link', 'relabel', 'lock-file', 'lock-link'):
             with self.subTest(case=case), TemporaryDirectory() as root:
                 home = Path(root, 'var/home/duskkiosk')
                 home.mkdir(parents=True, mode=0o700)
                 directory = home / '.config'
                 welcome = directory / 'plasma-welcomerc'
+                lock = directory / 'kscreenlockerrc'
                 target = Path(root, 'other')
                 target.mkdir()
                 if case == 'directory-link':
@@ -34,6 +35,8 @@ class Observer(unittest.TestCase):
                     directory.mkdir(mode=0o700)
                 if case == 'link': welcome.symlink_to(target/'untouched')
                 if case == 'file': welcome.write_bytes(b'untouched')
+                if case == 'lock-link': lock.symlink_to(target/'untouched')
+                if case == 'lock-file': lock.write_bytes(b'untouched')
                 if case == 'bad-mode': directory.chmod(0o777)
                 def require(ok, reason):
                     if not ok: raise p.Failure(reason)
@@ -47,13 +50,17 @@ class Observer(unittest.TestCase):
                           P=lambda path: Path(root, path.lstrip('/')), require_fixture=require)
                 if case in ('new','skel'):
                     exec(compile(src, '<seed>', 'exec'), ns)
-                    self.assertEqual(calls, [('/usr/sbin/restorecon', str(directory), str(welcome))])
+                    self.assertEqual(calls, [('/usr/sbin/restorecon', str(directory), str(path))
+                                             for path in (welcome, lock)])
+                    self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
+                    self.assertEqual(lock.read_bytes(), b'[Daemon]\nAutolock=true\nTimeout=25\n')
                     self.assertEqual(stat.S_IMODE(welcome.stat().st_mode),0o600)
                     self.assertEqual(welcome.read_bytes(), b'[General]\nLastSeenVersion=6.8.0\nShowUpdatePage=false\nLiveEnvironment=false\n')
                 else:
                     with self.assertRaisesRegex(p.Failure,'^WELCOME_CONFIG$'):
                         exec(compile(src, '<seed>', 'exec'), ns)
                     self.assertEqual(list(target.iterdir()), [])
+                    if case == 'lock-file': self.assertEqual(lock.read_bytes(), b'untouched')
                     if case == 'file': self.assertEqual(welcome.read_bytes(), b'untouched')
 
     def test_welcome_absence_is_account_scoped(self):
@@ -178,6 +185,51 @@ class Observer(unittest.TestCase):
                   re=re, read=read, user='duskkiosk', u=types.SimpleNamespace(pw_uid=1000))
         exec(compile(src, '<observer>', 'exec'), ns)
         return ns
+
+    def test_timeout_classifies_seat_without_unsafe_data(self):
+        base = dict(User="1000", Name="duskkiosk", Type="wayland", Class="user", Seat="seat0",
+                    Active="yes", Remote="no", State="active", LockedHint="no",
+                    Service="plasmalogin-autologin")
+        def read(cmd, op, *args):
+            if op == "list-sessions":
+                return "2 1000 duskkiosk seat0\n3 1000 duskkiosk -"
+            vals = props if args[0]=="2" else dict(base, Class="manager", Type="unspecified", Seat="")
+            return "\n".join(k+"="+v for k,v in vals.items())
+        ns = self.startup(read)
+        with contextlib.redirect_stdout(io.StringIO()) as text:
+            for key in tuple(base)[:-1]:
+                props = dict(base, **{key:"PRIVATE"})
+                self.assertIsNone(ns['ready']())
+                self.assertEqual(ns['timeout_reason'](), "LOCAL_SEAT_" + key.upper())
+            props = dict(base, LockedHint="yes")
+            self.assertIsNone(ns['ready']())
+            self.assertEqual(ns['timeout_reason'](), "LOCAL_SEAT_LOCKED")
+            del props["LockedHint"]
+            self.assertIsNone(ns['ready']())
+            self.assertEqual(ns['timeout_reason'](), "LOCAL_SEAT_MISSING")
+            props = dict(base, Service="PRIVATE")
+            self.assertIsNone(ns['ready']())
+            self.assertEqual(ns['timeout_reason'](), "PLM_SERVICE")
+        self.assertNotIn("PRIVATE",text.getvalue())
+
+    def test_highest_probe_cannot_be_claimed_by_guest_text(self):
+        head = serial("DUSKDESK", p.STAGES[:p.STAGES.index("PLM_LOCAL_WAYLAND")])
+        for reason in p.SEAT_MISMATCHES:
+            reject = serial("DUSKDESK", ("REJECT_LOCAL_SEAT_" + reason,))
+            for i in range(len(p.PROBES)+1):
+                obs = serial("DUSKPROBE", p.PROBES[:i])
+                last = p.PROBES[i-1] if i else "NONE"
+                expected = "^NOT_READY_LOCAL_SEAT_" + reason + "_AFTER_" + last + "$"
+                with self.assertRaisesRegex(p.Failure, expected):
+                    p.markers(head + obs + reject, NONCE, True)
+            with self.assertRaisesRegex(p.Failure, "^INVALID_PROBES$"):
+                p.markers(head + serial("DUSKPROBE", ["PRIVATE"]) + reject, NONCE, True)
+            with self.assertRaisesRegex(p.Failure, "^NO_BEGIN$"):
+                p.markers(reject, NONCE, True)
+        for label in ("PRIVATE", "LOCKED_AFTER_SHELL", "LOCKED PRIVATE"):
+            reject = serial("DUSKDESK", ("REJECT_LOCAL_SEAT_" + label,))
+            with self.assertRaisesRegex(p.Failure, "^NO_PLM_LOCAL_WAYLAND$"):
+                p.markers(head + reject, NONCE, True)
 
     def test_kwin_output(self):
         def read(*args):
