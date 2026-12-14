@@ -1,0 +1,20 @@
+# Generated *context* only: run python3 os/build.py, not podman build .
+# Fedora Kinoite 45.20261214.0, linux/amd64. Refresh deliberately; see docs/BUILD-IMAGE.md.
+FROM quay.io/fedora/fedora-kinoite@sha256:447a48a902055630daa595912468d04172439470fcb0c6ecb3560c5f47a6496a
+LABEL org.opencontainers.image.title="AI Linux OS - Workbench alpha" \
+      org.opencontainers.image.description="Local development build based on Fedora Kinoite. Not an official Fedora image."
+
+# The build tool assembles this narrow, normalized context. Leave /etc, the
+# boot chain and the inherited users, services and default target untouched.
+COPY payload/ /usr/lib/ai-linux-os/
+COPY ai-linux-os /usr/bin/ai-linux-os
+COPY ai-linux-os.desktop /usr/share/applications/ai-linux-os.desktop
+COPY payload/ui/mark.svg /usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg
+RUN chmod 0755 /usr/bin/ai-linux-os && \
+    cd /usr/lib/ai-linux-os && \
+    /usr/bin/python3 -B -Es -c "import sqlite3, sys, zoneinfo; assert sys.version_info >= (3, 12); zoneinfo.ZoneInfo('Asia/Kolkata')" && \
+    test -s ui/index.html && test -s ui/styles.css && test -s ui/app.js && \
+    /usr/bin/python3 -B -Es -m aios --help >/dev/null && \
+    command -v xdg-open && command -v firefox && \
+    desktop-file-validate /usr/share/applications/ai-linux-os.desktop && \
+    bootc container lint

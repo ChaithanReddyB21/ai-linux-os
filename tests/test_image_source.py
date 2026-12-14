@@ -1,0 +1,191 @@
+"""Offline packaging gates. No sudo, container engine, network or guest required."""
+from contextlib import redirect_stdout
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+# Do not put os/ on sys.path: that name is also the standard library's os.
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("image_build", ROOT / "os/build.py")
+build = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(build)
+
+
+class ImageSourceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name).resolve()
+
+    def checkout(self):
+        """Copy only reviewed inputs, so negative tests never edit a real checkout."""
+        checkout = self.tmp / "source"
+        paths = list(build.APP) + ["os/" + p for p in (
+            *build.RECIPE, "installer.toml", "vm.toml"
+        )]
+        for name in paths:
+            target = checkout / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(build.read_source(name))
+        self.enterContext(patch.object(build, "ROOT", checkout))
+        return checkout
+
+    def test_runtime_coverage(self):
+        # LocalService can silently omit optional components. A passing --help
+        # alone doesn't prove we shipped those modules and the browser assets.
+        runtime = {p.relative_to(ROOT).as_posix()
+                   for p in (ROOT / "aios").rglob("*.py")}
+        runtime.update(p.relative_to(ROOT).as_posix()
+                       for p in (ROOT / "ui").rglob("*")
+                       if p.suffix in {".html", ".js", ".css", ".svg"})
+        self.assertSetEqual(set(build.APP), runtime)
+        self.assertEqual(len(build.APP), len(runtime))
+        self.assertEqual(set(build.RECIPE),
+                         {"Containerfile", "ai-linux-os", "ai-linux-os.desktop"})
+
+    def test_fresh_context_exact_files_manifest_and_permissions(self):
+        checkout = self.checkout()
+        for name in (".env", ".git/config", "aios/private_key", "aios/__pycache__/x.pyc",
+                     "ui/keys.json", "os/vm-local.toml", ".state/usage.sqlite3"):
+            file = checkout / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("never-stage-this", encoding="utf-8")
+        files, tag = build.sources()
+        context = self.tmp / "stage"
+        build.stage(context, files)
+        expected = {"payload/" + p: (checkout / p).read_bytes() for p in build.APP}
+        expected.update({p: (checkout / "os" / p).read_bytes() for p in build.RECIPE})
+        manifest = (context / "payload/BUILD-INFO.json").read_bytes()
+        hashes = {p: hashlib.sha256(data).hexdigest() for p, data in expected.items()}
+        base = next(line[5:] for line in expected["Containerfile"].decode().splitlines()
+                    if line.startswith("FROM "))
+        self.assertEqual(json.loads(manifest), {"base": base, "sources": hashes})
+        self.assertEqual(tag, "localhost/ai-linux-os:dev-" + hashlib.sha256(manifest).hexdigest()[:16])
+        expected["payload/BUILD-INFO.json"] = manifest
+        staged = {p.relative_to(context).as_posix(): p.read_bytes()
+                  for p in context.rglob("*") if p.is_file()}
+        self.assertEqual(staged, expected)
+        self.assertNotIn(b"never-stage-this", b"".join(staged.values()))
+        self.assertNotIn(build.MARKER.encode(), b"".join(staged.values()))
+        if os.name == "posix":
+            for path in context.rglob("*"):
+                mode = 0o755 if path.is_dir() or path.name == "ai-linux-os" else 0o644
+                self.assertEqual(path.stat().st_mode & 0o777, mode, str(path))
+
+    def test_windows_checkout_same_tag_but_content_change_retages(self):
+        checkout = self.checkout()
+        original = build.sources()
+        for path in checkout.rglob("*"):
+            if path.is_file():
+                path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes().replace(b"\n", b"\r\n"))
+        self.assertEqual(build.sources(), original)
+        css = checkout / "ui/styles.css"
+        css.write_bytes(css.read_bytes() + b"\r\n/* new design */\r\n")
+        files, tag = build.sources()
+        self.assertNotEqual(tag, original[1])
+        changed = {p for p in files if files[p] != original[0][p]}
+        self.assertSetEqual(changed, {"payload/ui/styles.css", "payload/BUILD-INFO.json"})
+
+    def test_invalid_inputs_fail_before_staging(self):
+        checkout = self.checkout()
+        for name, bad, error in (
+            ("os/Containerfile", b"FROM quay.io/fedora/fedora-kinoite:latest\n", ValueError),
+            ("os/ai-linux-os.desktop", b"[Desktop Entry]\nExec=/bin/sh\nIcon=no\n", ValueError),
+            ("os/vm.toml", b'[[customizations.user]]\nname="tester"\npassword="literal"\n', ValueError),
+            ("os/installer.toml", b'name="iso"\nversion="1"\ndescription="x"\n[customizations]\n', ValueError),
+            ("aios/service.py", b"def bad(:\n", SyntaxError),
+            ("ui/app.js", b"a\0b", ValueError),
+            ("ui/index.html", b" \n", ValueError),
+        ):
+            with self.subTest(name=name):
+                target = checkout / name
+                original = target.read_bytes()
+                target.write_bytes(bad)
+                with self.assertRaises(error):
+                    build.sources()
+                target.write_bytes(original)
+
+    def test_staged_status_and_persistence_without_development_paths(self):
+        context = self.tmp / "stage"
+        build.stage(context, build.sources()[0])
+        state = self.tmp / "disposable"
+        def cli(*args):
+            return json.loads(subprocess.check_output(
+                [sys.executable, "-B", "-Es", "-m", "aios", "--state-dir", str(state), *args],
+                cwd=context / "payload", timeout=20, text=True,
+            ))
+        first = cli("status")
+        self.assertTrue(first["routines_available"])
+        self.assertTrue(first["usage"]["available"])
+        self.assertFalse(first["usage"]["api_enabled"])
+        self.assertFalse(first["agent"]["available"])
+        self.assertEqual(first["today"], [])
+        cli("add-today", "Packaging check")
+        self.assertEqual([entry["title"] for entry in cli("status")["today"]], ["Packaging check"])
+        self.assertFalse(list(context.rglob("*.sqlite3")))
+        self.assertFalse(list(context.rglob("__pycache__")))
+
+    def test_disk_plans_keep_blueprints_private(self):
+        context = self.tmp / "context"
+        tag = build.sources()[1]
+        for target, blueprint, kind in (("qcow2", "vm.toml", "qcow2"),
+                                        ("iso", "installer.toml", "anaconda-iso")):
+            with self.subTest(target=target):
+                image, disk = build.commands(target, tag, context, self.tmp / "output")
+                self.assertIn("--network=none", image)
+                self.assertEqual(image[image.index("--tag") + 1], tag)
+                self.assertEqual(image[-1], str(context))
+                self.assertEqual(disk[disk.index("--bootc-ref") + 1], tag)
+                self.assertEqual(disk[disk.index("--blueprint") + 1], str(self.tmp / blueprint))
+                self.assertEqual(disk[-1], kind)
+                self.assertNotIn("password", " ".join(image + disk).lower())
+
+    def test_dry_run_rejects_unsupported_builder_without_invoking_tools(self):
+        with patch.object(build.platform, "system", return_value="Windows"), \
+                patch.object(build.shutil, "which", return_value=None), \
+                patch.object(sys, "argv", ["build.py", "qcow2", "--dry-run"]), \
+                patch.object(subprocess, "run") as run, redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "No image build started"):
+                build.main()
+            run.assert_not_called()
+
+    def simulate_disk(self, target, outputs):
+        """Mock only privileged/external steps; exercise the real output checks."""
+        def fake_run(argv, *, check):
+            self.assertTrue(check)
+            if "--output-dir" in argv:
+                out = Path(argv[argv.index("--output-dir") + 1])
+                for i, data in enumerate(outputs):
+                    (out / f"disk{i}.{target}").write_bytes(data)
+        log = io.StringIO()
+        with patch.object(sys, "argv", ["build.py", target]), \
+                patch.object(build, "preflight"), patch.object(build, "blueprint"), \
+                patch.object(subprocess, "run", side_effect=fake_run), redirect_stdout(log):
+            build.main()
+        return log.getvalue()
+
+    def test_disk_signature_and_digest_do_not_claim_boot(self):
+        self.checkout()
+        for target, data in (("qcow2", b"QFI\xfbtest"), ("iso", b"\0" * 32769 + b"CD001test")):
+            with self.subTest(target=target):
+                output = self.simulate_disk(target, [data])
+                self.assertIn(hashlib.sha256(data).hexdigest(), output)
+                self.assertIn("NOT verified", output)
+                with self.assertRaisesRegex(ValueError, "fresh local output"):
+                    self.simulate_disk(target, [data])
+
+    def test_disk_format_and_ambiguous_output_fail_closed(self):
+        self.checkout()
+        with self.assertRaisesRegex(ValueError, "signature mismatch"):
+            self.simulate_disk("qcow2", [b"not a disk"])
+        with self.assertRaisesRegex(RuntimeError, "exactly one"):
+            self.simulate_disk("iso", [b"first", b"second"])

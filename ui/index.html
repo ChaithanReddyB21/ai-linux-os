@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Today · Workbench</title>
+  <link rel="icon" href="./mark.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M7 14h3m-3 3h6"/></symbol>
+    <symbol id="loop" viewBox="0 0 24 24"><path d="M3 10a6 6 0 0 1 6-6h10l-3-3m0 6 3-3M21 14a6 6 0 0 1-6 6H5l3 3m0-6-3 3"/></symbol>
+    <symbol id="chart" viewBox="0 0 24 24"><path d="M4 20h16M5 16v-5m7 5V4m7 12V8"/></symbol>
+    <symbol id="desk" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M12 17v4m-4 0h8M6 8l2 2-2 2m5 0h4"/></symbol>
+    <symbol id="host" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="2"/><path d="M4 16l-2 3h20l-2-3"/></symbol>
+    <symbol id="update" viewBox="0 0 24 24"><path d="M20 10A8.1 8.1 0 1 0 19 16M20 4v6h-6"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="palette" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4v16a8 8 0 0 0 0-16" fill="currentColor"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="warning" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4v-.5"/></symbol>
+  </svg>
+  <a class="skip" href="#content">Skip to content</a>
+  <div class="shell">
+    <aside>
+      <div class="brand"><img width="34" height="34" src="./mark.svg" alt="">Workbench</div>
+      <nav aria-label="Workbench">
+        <a href="#today" aria-current="page"><svg aria-hidden="true"><use href="#calendar"/></svg>Today</a>
+        <a href="#routines"><svg aria-hidden="true"><use href="#loop"/></svg>Routines</a>
+        <a href="#usage"><svg aria-hidden="true"><use href="#chart"/></svg>Usage</a>
+        <a href="#agent-desk"><svg aria-hidden="true"><use href="#desk"/></svg>Agent Desk</a>
+      </nav>
+      <div class="build"><svg aria-hidden="true"><use href="#host"/></svg>
+        <div>AI Linux OS<small id="build">Local Workbench</small></div>
+      </div>
+    </aside>
+    <main id="content" tabindex="-1">
+      <header>
+        <div class="connection"><span id="signal"></span><span id="status" role="status">Checking local service…</span></div>
+        <button type="button" id="refresh"><svg aria-hidden="true"><use href="#update"/></svg>Refresh</button>
+        <label class="theme">
+          <svg aria-hidden="true"><use href="#palette"/></svg>
+          <select id="theme" aria-label="Appearance">
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
+      </header>
+      <div class="workspace">
+        <div class="title">
+          <div><h1 id="heading" tabindex="-1">Today</h1><p id="subtitle"></p></div>
+          <svg id="scene" aria-hidden="true" viewBox="0 0 400 120" preserveAspectRatio="xMaxYMax meet">
+            <defs>
+              <pattern id="hatch" width="5" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(32)">
+                <path d="M0 0V6" stroke="currentColor" stroke-width="2"/>
+              </pattern>
+            </defs>
+            <circle cx="270" cy="63" r="42" class="sun"/>
+            <path d="M50 112C97 88 142 89 180 70S236 74 285 75S356 62 400 65V120H50Z" class="far"/>
+            <path d="M89 120C132 89 192 103 237 93S329 46 400 32V120Z" class="near"/>
+            <path d="M93 120C154 96 179 104 239 93S336 49 400 34V120Z" fill="url(#hatch)" opacity=".42"/>
+            <path d="M0 120C48 118 63 99 135 98S223 115 301 103S356 84 400 79V120Z" fill="currentColor"/>
+            <path d="M123 39q8-2 13 3 5-7 13-7m16-11q6-2 10 2 3-5 10-5m-1 26q5-1 8 2 3-4 8-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <noscript>JavaScript is required to read local status. No data has been loaded.</noscript>
+        <div id="notice" role="status" aria-atomic="true"></div>
+        <div id="problem" role="alert" tabindex="-1"></div>
+        <div id="view" aria-busy="true"></div>
+      </div>
+    </main>
+  </div>
+  <template id="editors">
+    <form id="new-task" method="post" autocomplete="off" aria-label="New task">
+      <label for="task-title">New task</label>
+      <div class="quick-add">
+        <input type="text" id="task-title" name="title" required maxlength="240" placeholder="What needs doing?">
+        <button class="primary" type="submit">Add task</button>
+      </div>
+    </form>
+    <form id="new-routine" method="post" autocomplete="off" aria-label="New routine">
+      <label for="routine-title">Reminder</label>
+      <input type="text" id="routine-title" name="title" required maxlength="240" placeholder="What should appear in Today?">
+      <fieldset>
+        <legend>Repeat on</legend>
+        <div class="week">
+          <label><input type="checkbox" name="day" value="0" aria-label="Monday" checked><span>Mon</span></label>
+          <label><input type="checkbox" name="day" value="1" aria-label="Tuesday" checked><span>Tue</span></label>
+          <label><input type="checkbox" name="day" value="2" aria-label="Wednesday" checked><span>Wed</span></label>
+          <label><input type="checkbox" name="day" value="3" aria-label="Thursday" checked><span>Thu</span></label>
+          <label><input type="checkbox" name="day" value="4" aria-label="Friday" checked><span>Fri</span></label>
+          <label><input type="checkbox" name="day" value="5" aria-label="Saturday" checked><span>Sat</span></label>
+          <label><input type="checkbox" name="day" value="6" aria-label="Sunday" checked><span>Sun</span></label>
+        </div>
+      </fieldset>
+      <div class="timing">
+        <div>
+          <label for="at">Time</label>
+          <input type="time" name="at" id="at" value="09:00" required>
+        </div>
+        <div>
+          <label for="zone">Time zone</label>
+          <input type="text" name="tz" id="zone" list="zones" value="Asia/Kolkata" required maxlength="64" spellcheck="false">
+          <datalist id="zones">
+            <option value="Asia/Kolkata"></option>
+            <option value="UTC"></option>
+          </datalist>
+        </div>
+      </div>
+      <label for="missed">If this PC misses a reminder</label>
+      <select name="missed" id="missed">
+        <option value="latest">Catch up once</option>
+        <option value="skip">Skip missed runs</option>
+      </select>
+      <button class="primary" type="submit">Add routine</button>
+      <small>Reminders add tasks to Today while the service runs. They don’t run apps or call AI.</small>
+    </form>
+  </template>
+  <dialog id="confirm-skip" aria-labelledby="skip-heading" aria-describedby="skip-detail">
+    <form method="dialog">
+      <h2 id="skip-heading">Skip this reminder?</h2>
+      <p id="skip-detail"></p>
+      <div class="actions">
+        <button type="submit" value="cancel" autofocus>Cancel</button>
+        <button type="submit" value="skip" class="primary">Skip once</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

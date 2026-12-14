@@ -1,0 +1,10 @@
+#!/usr/bin/python3 -I
+"""KDE/CLI launcher. Always run Workbench as the logged-in user."""
+import os
+import sys
+
+if os.geteuid() == 0:
+    sys.exit("Open Workbench as a regular desktop user, not as root.")
+os.umask(0o077)
+os.chdir("/usr/lib/ai-linux-os")
+os.execv("/usr/bin/python3", ["python3", "-B", "-Es", "-m", "aios", *sys.argv[1:]])

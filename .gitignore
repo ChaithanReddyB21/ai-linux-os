@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+*.qcow2
+*.iso
+*.raw
+out/
+dist/
+build/
+.state/

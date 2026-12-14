@@ -1,0 +1,5 @@
+# Interactive Anaconda compatibility installer. No target disk, partitioning,
+# password, automatic installation, or automatic reboot is specified.
+name = "ai-linux-os-installer"
+description = "Interactive Workbench alpha installer for a disposable virtual disk"
+version = "0.1.0"

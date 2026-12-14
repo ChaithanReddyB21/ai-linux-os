@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=AI Linux OS Workbench
+GenericName=Local task dashboard
+Comment=Show today's tasks and routines. Press Ctrl+C in the terminal to stop.
+Icon=ai-linux-os
+TryExec=/usr/bin/ai-linux-os
+Exec=/usr/bin/ai-linux-os --open
+Terminal=true
+Categories=Utility;
+StartupNotify=false
+Keywords=Workbench;Routines;Tasks;

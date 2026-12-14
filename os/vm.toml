@@ -1,0 +1,8 @@
+# Substituted only in a private temporary directory, never in the OCI image.
+name = "ai-linux-os-vm"
+description = "Disposable local Workbench VM"
+version = "0.1.0"
+
+[[customizations.user]]
+name = "tester"
+password = "@LOCAL_PASSWORD_HASH@"
