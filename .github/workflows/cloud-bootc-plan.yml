@@ -1,0 +1,96 @@
+name: Dusk bootc QCOW2 plan only
+on:
+  push:
+    branches: [cloud-bootc-plan]
+permissions: {}
+concurrency:
+  group: cloud-bootc-plan
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/cloud-bootc-plan' &&
+      github.repository == 'ChaithanReddyB21/ai-linux-os' &&
+      github.repository_owner == 'ChaithanReddyB21' &&
+      github.event.repository.visibility == 'public' && github.event.repository.private == false &&
+      github.event.repository.fork == false && github.event.deleted == false &&
+      github.actor == 'ChaithanReddyB21' && github.triggering_actor == 'ChaithanReddyB21'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - name: Check pinned source and validate plan (no media)
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          test -x /usr/bin/podman
+          pod=(sudo -n /usr/bin/podman)
+          store=/var/lib/containers/storage
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphRoot}}')" == "$store" ]]
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphDriverName}}')" == overlay ]]
+          space() {
+            local kib
+            kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
+            [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
+          }
+          gate=STORAGE_INITIAL
+          space 12288
+          [[ $(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}') -ge 262144 ]]
+          echo 'PASS HOST_AND_INITIAL_SPACE' >&3
+
+          gate=PINNED_SOURCE
+          work=$(mktemp -d "$RUNNER_TEMP/plan.XXXXXXXX")
+          cd "$work"
+          source_sha=8402d1ae1f0ea0ddd40c282299a609737cc2c3be
+          git init -q src
+          cd src
+          timeout 90 git -c credential.helper= fetch --no-tags --depth=1 \
+            https://github.com/ChaithanReddyB21/ai-linux-os.git "$source_sha" "$GITHUB_SHA"
+          git checkout -q --detach "$source_sha"
+          [[ "$(git rev-parse HEAD)" == "$source_sha" ]]
+          git show "$GITHUB_SHA:tools/cloud-bootc-plan/validate.py" > "$work/validate.py"
+          echo 'ca1f177bb58dd672ed6b5d17a08b1c1a7885abaab5d70299dd180357ed041201  ../validate.py' | sha256sum --check --status
+          base=quay.io/fedora/fedora-kinoite@sha256:447a48a902055630daa595912468d04172439470fcb0c6ecb3560c5f47a6496a
+          [[ $(tr -d '\r' < os/Containerfile | awk '$1=="FROM" {print $2}') == "$base" ]]
+          tag=localhost/ai-linux-os:dev-121b2bc29264ef4a
+          [[ $(python3 -I -B os/build.py check | awk '{print $NF}') == "$tag" ]]
+          echo 'PASS PINNED_DUSK_SOURCE' >&3
+
+          gate=SOURCE_OCI_AND_LINT
+          timeout -k 10s 800s python3 -I -B os/build.py image
+          inspect_id() {
+            "${pod[@]}" image inspect "$1" | jq -er \
+              '.[0] | select(.Architecture == "amd64" and .Os == "linux") |
+               (.Id // .ID) | sub("^sha256:";"") | select(test("^[a-f0-9]{64}$"))'
+          }
+          iid=$(inspect_id "$tag")
+          echo 'PASS SOURCE_OCI_AND_LINT' >&3
+          gate=STORAGE_BEFORE_BUILDER
+          space 4096
+          gate=PINNED_BUILDER
+          builder=ghcr.io/osbuild/image-builder-cli@sha256:0558649b56b569b147e65cc5f834915c8a60c27136f92963dc96bc02a23ad89b
+          timeout -k 10s 220s "${pod[@]}" pull --platform linux/amd64 "$builder"
+          [[ $(inspect_id "$builder") == b7f3b0055eb12409dc37f99ea55762411a02aa5a166cf718a4352c3d0b05ec44 ]]
+          echo 'PASS PINNED_BUILDER' >&3
+          gate=STORAGE_BEFORE_MANIFEST
+          space 1536
+          gate=NETWORKLESS_MANIFEST
+          # Upstream requires nested Podman with a writable, throwaway graph root.
+          # Never use on a personal machine. Only the JSON planner is invoked.
+          timeout -k 10s 180s "${pod[@]}" run --rm --privileged --pull=never \
+            --network=none --http-proxy=false --image-volume=ignore \
+            -v "$store:$store:rw" --entrypoint /usr/bin/image-builder "$builder" \
+            manifest qcow2 --bootc-ref "$tag" --bootc-default-fs ext4 \
+            > "$work/plan.json"
+          gate=SOURCE_RECHECK
+          [[ $(inspect_id "$tag") == "$iid" ]]
+          gate=PLAN_VALIDATION
+          timeout 10 python3 -I -B "$work/validate.py" "$work/plan.json" "sha256:$iid" >&3
