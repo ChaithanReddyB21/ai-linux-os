@@ -1,0 +1,23 @@
+[Unit]
+Description=Ephemeral AI Linux OS Plasma test session
+After=systemd-user-sessions.service systemd-logind.service systemd-udev-trigger.service
+Wants=systemd-user-sessions.service systemd-logind.service
+Conflicts=getty@tty1.service display-manager.service
+ConditionKernelCommandLine=aios.preview=1
+ConditionKernelCommandLine=enforcing=0
+
+[Service]
+Type=exec
+User=ci-view
+PAMName=login
+WorkingDirectory=/var/home/ci-view
+TTYPath=/dev/tty1
+StandardInput=tty-force
+StandardOutput=journal
+StandardError=file:/dev/ttyS0
+TTYReset=yes
+UtmpIdentifier=tty1
+UtmpMode=user
+Environment=XDG_SESSION_TYPE=wayland XDG_SESSION_CLASS=user XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE
+ExecStart=/usr/bin/bash /usr/libexec/aios-ci-session
+Restart=no
