@@ -105,5 +105,85 @@ class Observer(unittest.TestCase):
             ns['reached']('REPEATED_SESSION')
         self.assertEqual(result.getvalue().splitlines(), serial('DUSKPROBE', p.PROBES).decode().splitlines())
 
+
+    def startup(self, read):
+        src = p.OBSERVE[p.OBSERVE.index('highest = 0'):p.OBSERVE.index('expiry = time.monotonic')]
+        def absent(path):
+            raise FileNotFoundError(path)
+        ns = dict(probes=p.PROBES, nonce=NONCE, stat=stat, subprocess=p.subprocess, P=absent,
+                  re=re, read=read, user='duskkiosk', u=types.SimpleNamespace(pw_uid=1000))
+        exec(compile(src, '<observer>', 'exec'), ns)
+        return ns
+
+    def test_login_client_and_loss(self):
+        def read(cmd, op, *args):
+            if op == 'list-sessions':
+                if mode == 'list-error': raise PermissionError('PRIVATE')
+                if mode == 'empty': return ''
+                return '2 1000 duskkiosk seat0'
+            if op == 'show-session': raise p.subprocess.TimeoutExpired('PRIVATE', 1)
+            raise AssertionError('unexpected unit lookup')
+        ns = self.startup(read)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            for mode,label in [('list-error','LOGINCTL_LIST'), ('show-error','LOGINCTL_SHOW'),
+                               ('empty','USER_ROW_LOST')]:
+                self.assertIsNone(ns['ready']())
+                self.assertEqual(ns['timeout_reason'](), label)
+        self.assertNotIn('PRIVATE', output.getvalue())
+
+    def test_startup_states_are_bounded_and_fail_closed(self):
+        cases = {'ACTIVE':'active','INACTIVE':'inactive','FAILED':'failed','MISSING':'not-found',
+                 'MASKED':'masked','PENDING':'activating','UNKNOWN':'PRIVATE'}
+        def read(cmd, op, *args):
+            if op == 'list-sessions': return '1 999 unrelated seat0'
+            if op == 'show-seat': return 'yes'
+            self.assertEqual((cmd, op, *args[:-1]), ('/usr/bin/systemctl', '--system', '--no-pager',
+                                                    'show', '--property=LoadState,ActiveState'))
+            key = {'graphical.target': graphics, 'plasmalogin.service': plm}[args[-1]]
+            load = cases[key] if key in ('MASKED','MISSING') else 'loaded'
+            return 'LoadState=' + load + '\nActiveState=' + cases[key]
+        for graphics in cases:
+            for plm in cases:
+                ns = self.startup(read)
+                self.assertIsNone(ns['ready']())
+                label = 'NO_SESSION_GRAPHICS_' + graphics + '_PLM_' + plm + '_CANGRAPHICAL_YES_NOLOGIN_NO_GREETER_UNSEEN'
+                self.assertEqual(ns['timeout_reason'](), label)
+                self.assertIn(label, p.STARTUP)
+        ns = self.startup(lambda *args: (_ for _ in ()).throw(PermissionError('PRIVATE')))
+        self.assertEqual(ns['timeout_reason'](), 'NO_SESSION_GRAPHICS_UNKNOWN_PLM_UNKNOWN_CANGRAPHICAL_UNKNOWN_NOLOGIN_NO_GREETER_UNSEEN')
+
+    def test_seat_and_nologin_hints(self):
+        def read(cmd, op, *args):
+            if op == 'list-sessions': return '3 900 unrelated seat0 500 greeter tty1 no'
+            if op == 'show-seat':
+                self.assertEqual(args, ('seat0', '--no-pager', '--property=CanGraphical', '--value'))
+                return seat
+            return 'LoadState=loaded\nActiveState=active'
+        def path(p):
+            self.assertIn(p, ('/run/nologin', '/etc/nologin'))
+            if p == present: return types.SimpleNamespace(stat=lambda: None)
+            if present == 'UNKNOWN': raise PermissionError('PRIVATE')
+            raise FileNotFoundError(p)
+        ns = self.startup(read)
+        ns['P'] = path
+        for seat, cg in [('yes','YES'), ('no','NO'), ('PRIVATE','UNKNOWN')]:
+            for present, block in [('/run/nologin','YES'), ('/etc/nologin','YES'),
+                                   (None,'NO'), ('UNKNOWN','UNKNOWN')]:
+                self.assertIsNone(ns['ready']())
+                self.assertEqual(ns['timeout_reason'](), 'NO_SESSION_GRAPHICS_ACTIVE_PLM_ACTIVE_CANGRAPHICAL_' +
+                                 cg + '_NOLOGIN_' + block + '_GREETER_SEEN')
+
+    def test_startup_diagnostics_are_contextual(self):
+        idx = p.STAGES.index('PLM_LOCAL_WAYLAND')
+        for label in p.STARTUP:
+            row = ('REJECT_' + label,)
+            with self.assertRaisesRegex(p.Failure, '^NOT_READY_' + label + '$'):
+                p.markers(serial('DUSKDESK', p.STAGES[:idx] + row), NONCE, True)
+            with self.assertRaisesRegex(p.Failure, '^NO_BEGIN$'):
+                p.markers(serial('DUSKDESK', row), NONCE, True)
+        raw = p.STAGES[:idx] + ('REJECT_NO_SESSION_GRAPHICS_ACTIVE_PLM_PRIVATE',)
+        with self.assertRaisesRegex(p.Failure, '^NO_PLM_LOCAL_WAYLAND$'):
+            p.markers(serial('DUSKDESK', raw), NONCE, True)
+
 if __name__ == '__main__':
     unittest.main()

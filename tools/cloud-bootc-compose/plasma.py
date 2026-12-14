@@ -61,29 +61,59 @@ check(info.is_file() and hashlib.sha256(info.read_bytes()).hexdigest().startswit
       and P("/usr/bin/ai-linux-os").is_file(), "DUSK")
 check(P("/usr/bin/plasmalogin").is_file() and
       P("/usr/share/wayland-sessions/plasma.desktop").is_file(), "PLM_PRESENT")
-# Never use an existing user, existing home or existing drop-in.
+def require_fixture(ok, reason):
+    if not ok:
+        emit("REJECT_" + reason)
+        sys.exit(1)
+# Use the primary config (higher priority than drop-ins). Preserve a known
+# unmodified Fedora sample, refuse any other existing config in this test VM.
+cfg = P("/etc/plasmalogin.conf")
+tmp = P("/etc/.dusk-fixture-plasmalogin.conf")
 cfgdir = P("/etc/plasmalogin.conf.d")
-cfg = cfgdir / "99-dusk-kiosk-test.conf"
+config = b"[Autologin]\n"
+if os.path.lexists(cfg):
+    st = cfg.lstat()
+    require_fixture(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and st.st_nlink == 1
+          and st.st_size == 1041 and not (st.st_mode & 0o022), "FEDORA_CONFIG")
+    config = cfg.read_bytes()
+    require_fixture(hashlib.sha256(config).hexdigest() ==
+          "2f7ab358dc0ca8b3d54272a96c8dcfbf663bccfb9835ac455d9d2547b513c9d8",
+          "FEDORA_CONFIG")
 check(not any(p.pw_name == user for p in pwd.getpwall())
       and not any(g.gr_name == user for g in grp.getgrall())
       and not os.path.lexists("/var/home/" + user)
       and not os.path.lexists("/home/" + user)
-      and not os.path.lexists(cfg) and not cfgdir.is_symlink(), "FRESH_OVERLAY")
+      and not os.path.lexists(tmp)
+      and not os.path.lexists(cfgdir / "99-dusk-kiosk-test.conf")
+      and not cfgdir.is_symlink(), "FRESH_OVERLAY")
 # useradd defaults to a locked password. Refuse an unexpected unlocked account.
 read("/usr/sbin/useradd", "--no-log-init", "--create-home", "--user-group", "--shell", "/bin/bash", user)
 u = pwd.getpwnam(user)
 check(1000 <= u.pw_uid < 60000 and read("/usr/bin/passwd", "-S", user).split()[1] in ("L","LK")
       and set(os.getgrouplist(user, u.pw_gid)) == {u.pw_gid} and
       grp.getgrgid(u.pw_gid).gr_name == user, "NEW_LOCKED_USER")
-cfgdir.mkdir(mode=0o755, exist_ok=True)
-with cfg.open("x") as f:
-    f.write("[Autologin]\nUser=duskkiosk\nSession=plasma.desktop\nRelogin=false\n")
-read("/usr/sbin/restorecon", "-R", str(cfgdir))
+updated = config.replace(b"[Autologin]\n",
+                         b"[Autologin]\nUser=duskkiosk\nSession=plasma.desktop\nRelogin=false\n", 1)
+require_fixture(updated != config, "CONFIG_SECTION")
+with tmp.open("xb") as f:
+    os.fchmod(f.fileno(), 0o644)
+    f.write(updated)
+    f.flush()
+    os.fsync(f.fileno())
+os.replace(tmp, cfg)
+read("/usr/sbin/restorecon", str(cfg))
 emit("FIXTURE_READY")
 '''
 # Observe from the test account, not from a shell pretending to be a login.
 PROBES = ("USER_SESSION", "LOCAL_SEAT", "PLM_SERVICE", "RUNTIME", "WAYLAND_SOCKET",
           "SESSION_BUS", "KWIN", "SHELL", "REPEATED_SESSION")
+UNIT_STATES = ("ACTIVE", "INACTIVE", "FAILED", "MISSING", "MASKED", "PENDING", "UNKNOWN")
+# These are timeout diagnostics, never evidence that a session succeeded.
+STARTUP = ("LOGINCTL_LIST", "LOGINCTL_SHOW", "USER_ROW_LOST") + tuple(
+    f"NO_SESSION_GRAPHICS_{g}_PLM_{p}_CANGRAPHICAL_{seat}_NOLOGIN_{block}_GREETER_{seen}"
+    for g in UNIT_STATES for p in UNIT_STATES
+    for seat in ("YES", "NO", "UNKNOWN") for block in ("YES", "NO", "UNKNOWN")
+    for seen in ("SEEN", "UNSEEN"))
 OBSERVE = COMMON + "probes = " + repr(PROBES) + "\n" + r'''
 u = pwd.getpwnam(user)
 check(u.pw_uid == os.geteuid() and os.geteuid() >= 1000 and
@@ -95,6 +125,8 @@ os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + str(runtime / "bus")
 # Keep diagnostic progress separate from success evidence. A single failed
 # sample still resets stability, even when that stage passed on an earlier try.
 highest = 0
+greeter_seen = False
+login_op = None
 waiting = probes[0]
 def reached(name):
     global highest, waiting
@@ -104,12 +136,21 @@ def reached(name):
         highest += 1
     waiting = probes[min(idx + 1, len(probes) - 1)]
 def seat():
-    for row in read("/usr/bin/loginctl", "list-sessions", "--no-legend", "--no-pager").splitlines():
+    global login_op, greeter_seen
+    login_op = "LOGINCTL_LIST"
+    rows = read("/usr/bin/loginctl", "list-sessions", "--no-legend", "--no-pager")
+    login_op = None
+    for row in rows.splitlines():
         fields = row.split()
+        # Positive hint only: older loginctl tables can omit the class column.
+        if len(fields) >= 6 and fields[3] == "seat0" and fields[5] == "greeter":
+            greeter_seen = True
         if len(fields) < 3 or fields[1:3] != [str(u.pw_uid),user] or not re.fullmatch(r"[a-zA-Z0-9]+", fields[0]):
             continue
         reached("USER_SESSION")
+        login_op = "LOGINCTL_SHOW"
         data = read("/usr/bin/loginctl","show-session",fields[0],"--no-pager")
+        login_op = None
         vals = dict(line.split("=",1) for line in data.splitlines() if "=" in line)
         if (all(vals.get(k)==v for k,v in {
           "User":str(u.pw_uid),"Name":user,"Type":"wayland","Class":"user",
@@ -133,7 +174,8 @@ def live(name, path, exe):
     bus(name, path, "org.freedesktop.DBus.Peer", "Ping")
     return bus(*addr, "GetConnectionUnixProcessID", "s", name) == pid
 def ready():
-    global waiting
+    global waiting, login_op
+    login_op = None
     waiting = probes[0]
     try:
         sid = seat()
@@ -153,6 +195,48 @@ def ready():
         return sid
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
+# Query only after a failed session poll, never on the normal success path.
+# Map every result to constants. No status text, command output or IDs escape.
+def unit_state(unit):
+    try:
+        text = read("/usr/bin/systemctl", "--system", "--no-pager", "show",
+                    "--property=LoadState,ActiveState", unit)
+        fields = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "UNKNOWN"
+    load = fields.get("LoadState")
+    if load == "not-found": return "MISSING"
+    if load == "masked": return "MASKED"
+    if load != "loaded": return "UNKNOWN"
+    return {"active": "ACTIVE", "inactive": "INACTIVE", "failed": "FAILED",
+            "activating": "PENDING", "deactivating": "PENDING",
+            "reloading": "PENDING"}.get(fields.get("ActiveState"), "UNKNOWN")
+def can_graphical():
+    try:
+        value = read("/usr/bin/loginctl", "show-seat", "seat0", "--no-pager",
+                     "--property=CanGraphical", "--value")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return "UNKNOWN"
+    return {"yes": "YES", "no": "NO"}.get(value, "UNKNOWN")
+def nologin():
+    state = "NO"
+    for path in ("/run/nologin", "/etc/nologin"):
+        try:
+            P(path).stat()
+            return "YES"
+        except FileNotFoundError:
+            continue
+        except OSError:
+            state = "UNKNOWN"
+    return state
+def timeout_reason():
+    if login_op: return login_op
+    if waiting != "USER_SESSION": return waiting
+    if highest: return "USER_ROW_LOST"
+    return ("NO_SESSION_GRAPHICS_" + unit_state("graphical.target") +
+            "_PLM_" + unit_state("plasmalogin.service") +
+            "_CANGRAPHICAL_" + can_graphical() + "_NOLOGIN_" + nologin() +
+            "_GREETER_" + ("SEEN" if greeter_seen else "UNSEEN"))
 expiry = time.monotonic()+950
 previous = None
 while time.monotonic()<expiry:
@@ -161,7 +245,7 @@ while time.monotonic()<expiry:
     previous = current
     time.sleep(8 if current else 5)
 else:
-    emit("REJECT_" + waiting)
+    emit("REJECT_" + timeout_reason())
     sys.exit(1)
 reached("REPEATED_SESSION")
 emit("PLM_LOCAL_WAYLAND")
@@ -181,7 +265,7 @@ STAGES = ("BEGIN","UEFI_OSTREE","ENFORCING","DUSK","PLM_PRESENT","FRESH_OVERLAY"
 def make_unit(nonce, setup):
     need(re.fullmatch("[0-9a-f]{32}", nonce), "NONCE")
     program = (SETUP if setup else OBSERVE).replace("HOST_NONCE", nonce)
-    ordering = ("Before=display-manager.service plasmalogin.service\nAfter=local-fs.target\n"
+    ordering = ("Wants=graphical.target\nBefore=display-manager.service plasmalogin.service\nAfter=local-fs.target plasma-setup.service\n"
                 if setup else "After=dusk-fixture.service\nRequires=dusk-fixture.service\nSuccessAction=poweroff\n")
     service = ("Type=oneshot\nRemainAfterExit=yes\nTimeoutStartSec=180\n"
                if setup else "Type=exec\nUser=duskkiosk\nCapabilityBoundingSet=\nProtectSystem=strict\nProtectHome=read-only\n"
@@ -216,8 +300,14 @@ def markers(raw, nonce, final=False):
     tokens = [s[len(prefix):] for s in lines if s.startswith(prefix)]
     for i, token in enumerate(tokens):
         need(i < len(STAGES), "EXTRA_MARKER")
-        if i == STAGES.index("PLM_LOCAL_WAYLAND") and token.startswith("REJECT_") and token[7:] in PROBES:
-            raise Failure("NOT_READY_" + PROBES[PROBES.index(token[7:])])
+        if i == STAGES.index("PLM_LOCAL_WAYLAND") and token.startswith("REJECT_"):
+            allowed = PROBES + STARTUP
+            if token[7:] in allowed:
+                raise Failure("NOT_READY_" + allowed[allowed.index(token[7:])])
+        if i == STAGES.index("FRESH_OVERLAY") and token == "REJECT_FEDORA_CONFIG":
+            raise Failure("SETUP_FEDORA_CONFIG")
+        if i == STAGES.index("FIXTURE_READY") and token == "REJECT_CONFIG_SECTION":
+            raise Failure("SETUP_CONFIG_SECTION")
         need(token == STAGES[i], "NO_" + STAGES[i])
     if final and len(tokens) < len(STAGES):
         raise Failure("NO_" + STAGES[len(tokens)])
