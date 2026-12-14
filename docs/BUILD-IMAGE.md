@@ -10,9 +10,8 @@ Run from the repository root. Substitute `python3` for `python` on Linux.
     python -B os/build.py smoke
     python -B os/build.py plan
     python -B os/build.py qcow2 --dry-run
-    python -B os/build.py iso --dry-run
 
-`check` compiles the allowed Python sources in memory and checks the pinned base, launcher and TOML templates. `smoke` stages only those runtime files in a temporary directory and runs the packaged CLI with --help and status against disposable state. It does not launch a GUI. `plan` prints both command sequences with placeholder paths; do not paste those commands. Dry runs also check the host OS and executables and intentionally return nonzero for an unsupported builder. They do not fetch an image or invoke sudo.
+`check` compiles the allowed Python sources in memory and checks the pinned base, launcher and TOML templates. `smoke` stages only those runtime files in a temporary directory and runs the packaged CLI with --help and status against disposable state. It does not launch a GUI. `plan` prints the QCOW2 command sequence with placeholder paths; do not paste those commands. Dry runs also check the host OS and executables and intentionally return nonzero for an unsupported builder. They do not fetch an image or invoke sudo.
 
 ## 2. Pinned inputs and build contract
 
@@ -35,19 +34,18 @@ Use an isolated, fully updated Fedora x86-64 builder with Python 3.12+, local ro
 
 The last command builds the local OCI image, checks runtime imports, CLI startup, desktop entry, browser and [bootc layout](https://bootc.dev/bootc/man/bootc-container-lint.8.html), then composes a [QCOW2 disk](https://osbuild.org/docs/user-guide/image-descriptions/bootc/qcow2/). Enter a unique temporary password for the unprivileged guest account `tester` twice at the terminal. It is hashed via OpenSSL stdin for the [VM blueprint](https://osbuild.org/docs/user-guide/blueprint-reference/). The disk and any build logs are private. For only the OCI build, use `python3 -B os/build.py image`; the container tag cannot be booted as a disk.
 
-For an optional, **interactive VM installer**:
+QCOW2 builds create a private folder under `out/dev-<source-id>-qcow2/`, check the artifact header and print a checksum. A previous output, including a partial failure, blocks replacement. Preserve it and retry in a fresh checkout. Never publish the tester disk. No image is pushed; `localhost/ai-linux-os:dev-...` is a development reference and will not deliver fleet updates.
 
-    python3 -B os/build.py iso --dry-run
-    python3 -B os/build.py iso
+### Why ISO creation is disabled
 
-This uses the documented [anaconda-iso compatibility target](https://osbuild.org/docs/user-guide/image-descriptions/bootc/anaconda-iso/), not a live desktop. The installer blueprint specifies neither a destination nor automatic partitioning. It may need extra network access to compose the installer. If unsupported by the installed CLI, stop; do **not** rename the target to bootc-installer. That [newer interface](https://osbuild.org/docs/developer-guide/projects/image-builder/usage/) requires a separate installer environment and payload, to be qualified before public release.
+Both `python3 -B os/build.py iso` and `iso --dry-run` intentionally exit before staging, running tools or creating output. For a VM, use the QCOW2 preflight above. It does not produce an installer or a live ISO.
 
-Disk builds create a private folder under `out/dev-<source-id>-qcow2/` or `out/dev-<source-id>-iso/`, check the artifact header and print a checksum. A previous output, including a partial failure, blocks replacement. Preserve it and retry in a fresh checkout. Never publish the tester disk. No image is pushed; `localhost/ai-linux-os:dev-...` is a development reference and will not deliver fleet updates.
+Although the [compatibility catalog](https://osbuild.org/docs/user-guide/image-descriptions/bootc/anaconda-iso/) lists `anaconda-iso`, the [reviewed image-builder CLI](https://github.com/osbuild/image-builder/blob/4b4f9e2cad717c0962854752d2e9b149b6ac9e41/cmd/image-builder/main.go#L426-L433) rejects both `anaconda-iso` and `iso` with `--bootc-ref`. Do not substitute `bootc-installer`: [that interface](https://osbuild.org/docs/developer-guide/projects/image-builder/usage/) needs a separately verified installer environment and a payload reference. This project has not qualified that path. The installer template remains a validated input, not an enabled build target.
 
 ## 4. Verify in a disposable VM only
 
 1. Compare the printed digest with `sha256sum PATH_TO_ARTIFACT`. For QCOW2 also run `qemu-img info PATH_TO_DISK` and `qemu-img check -f qcow2 PATH_TO_DISK` while powered off. Reject unexpected backing files, errors or a different format.
-2. Use a separate x86-64 UEFI VM with isolated firmware variables. Start with 4 vCPUs and 8 GiB as a **test configuration**, not a minimum claim. Disconnect networking, host shares, clipboard and physical device passthrough. Attach only a disposable copy of the QCOW2. For installer testing, use the ISO as optical media and exactly one fresh, empty virtual disk. Never attach the host disk. Remove optical media before booting the installed guest.
+2. Use a separate x86-64 UEFI VM with isolated firmware variables. Start with 4 vCPUs and 8 GiB as a **test configuration**, not a minimum claim. Disconnect networking, host shares, clipboard and physical device passthrough. Attach only a disposable copy of the QCOW2. Never attach the host disk. See [BOOT-ACCEPTANCE](BOOT-ACCEPTANCE.md) for separate installer acceptance criteria if that path is qualified later.
 3. Confirm KDE Plasma, keyboard, display and files work offline and without an AI login. Record `cat /etc/os-release`, `uname -r`, `bootc status --json` and the source hashes. Inspect bootc status with appropriate guest privileges if required; never run Workbench as root.
 4. As the guest user, run `ai-linux-os status` in Konsole. Launch **AI Linux OS Workbench** from KDE. Verify a terminal opens and the browser uses only a 127.0.0.1 URL. Confirm status, style and controls load. Stop with Ctrl+C in the terminal. State belongs under `$XDG_STATE_HOME/ai-linux-os` or `~/.local/state/ai-linux-os`; restart and check that a disposable Today item persists. Agent Desk must stay unavailable without a verified guest backend.
 5. Record the image digest, tool versions, settings, launch result and failures. A valid disk header is not a successful boot. A successful VM boot is not bare-metal support. Do not advance to hardware until signed updates, Secure Boot, recovery media, previous-deployment boot and an independent user-data restore have been demonstrated. [OS rollback](https://bootc.dev/bootc/man/bootc-rollback.8.html) is not backup of [shared /var data](https://bootc.dev/bootc/bootc-filesystem.7.html).

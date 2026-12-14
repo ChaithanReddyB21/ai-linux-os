@@ -30,7 +30,12 @@ APP = (
     "ui/index.html", "ui/mark.svg", "ui/styles.css", "ui/app.js",
 )
 RECIPE = ("Containerfile", "ai-linux-os", "ai-linux-os.desktop")
-DISKS = {"qcow2": "qcow2", "iso": "anaconda-iso"}
+DISKS = ("qcow2",)
+ISO_DISABLED = (
+    "ISO creation is disabled: image-builder rejects anaconda-iso with --bootc-ref. "
+    "For a VM, run python3 -B os/build.py qcow2 --dry-run on a Linux builder. "
+    "See docs/BUILD-IMAGE.md. No image build started."
+)
 EPOCH = 1797206400  # 2026-12-14 UTC, fixed OCI file timestamps
 MARKER = "@LOCAL_PASSWORD_HASH@"
 
@@ -101,24 +106,31 @@ def smoke(context: Path) -> None:
     print("Staged entry point: --help and status passed; temporary state only.")
 
 
+def require_disk(target: str) -> None:
+    if target == "iso":
+        raise RuntimeError(ISO_DISABLED)
+    if target not in DISKS:
+        raise ValueError(f"unsupported disk target: {target}")
+
+
 def commands(target: str, tag: str, context: Path, output: Path) -> list[list[str]]:
     build = ["sudo", "podman", "build", "--platform", "linux/amd64",
              "--network=none", "--pull=missing", f"--timestamp={EPOCH}",
              "--tag", tag, "--file", str(context / "Containerfile"), str(context)]
     if target == "image":
         return [build]
-    blueprint = context.parent / ("vm.toml" if target == "qcow2" else "installer.toml")
+    require_disk(target)
+    blueprint = context.parent / "vm.toml"
     disk = ["sudo", "image-builder", "build", "--bootc-ref", tag, "--bootc-default-fs",
-            "ext4", "--blueprint", str(blueprint), "--output-dir", str(output), DISKS[target]]
+            "ext4", "--blueprint", str(blueprint), "--output-dir", str(output), target]
     return [build, disk]
 
 
 def preflight(target: str) -> None:
     tools = ["sudo", "podman"]
-    if target in DISKS:
-        tools.append("image-builder")
-    if target == "qcow2":
-        tools.append("openssl")
+    if target != "image":
+        require_disk(target)
+        tools.extend(("image-builder", "openssl"))
     missing = [tool for tool in tools if not shutil.which(tool)]
     issues = []
     if platform.system() != "Linux" or platform.machine().lower() not in ("amd64", "x86_64"):
@@ -130,9 +142,7 @@ def preflight(target: str) -> None:
 
 
 def blueprint(target: str, private: Path) -> None:
-    if target == "iso":
-        (private / "installer.toml").write_bytes(read_source("os/installer.toml"))
-        return
+    require_disk(target)
     if not sys.stdin.isatty():
         raise RuntimeError("use an interactive terminal to set a disposable guest password")
     password = getpass.getpass("New disposable password for VM user tester (12+ characters): ")
@@ -150,10 +160,13 @@ def blueprint(target: str, private: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["check", "smoke", "plan", "image", *DISKS])
+    parser.add_argument("action", choices=["check", "smoke", "plan", "image", *DISKS, "iso"],
+                        help="Only QCOW2 disk creation is supported. ISO is disabled.")
     parser.add_argument("--dry-run", action="store_true",
                         help="check the build host and print commands without invoking them")
     args = parser.parse_args()
+    if args.action == "iso":
+        raise RuntimeError(ISO_DISABLED)
     files, tag = sources()
     print(f"Source check passed: {len(APP)} runtime files; {tag}", flush=True)
     if args.action == "check":
@@ -165,7 +178,9 @@ def main() -> None:
         for target in targets:
             for command in commands(target, tag, Path("PRIVATE/context"), Path("out") / target):
                 print(shlex.join(command), flush=True)
-        if args.action != "plan":
+        if args.action == "plan":
+            print("ISO creation is disabled. See docs/BUILD-IMAGE.md.")
+        else:
             preflight(args.action)
         return
 
@@ -194,12 +209,7 @@ def main() -> None:
                 raise RuntimeError(f"expected exactly one .{ext} file; inspect {output}")
             path = artifacts[0]
             with path.open("rb") as disk:
-                if ext == "qcow2":
-                    valid = disk.read(4) == b"QFI\xfb"
-                else:
-                    disk.seek(32769)
-                    valid = disk.read(5) == b"CD001"
-                if not valid:
+                if disk.read(4) != b"QFI\xfb":
                     raise ValueError("disk format signature mismatch")
                 disk.seek(0)
                 digest = hashlib.file_digest(disk, "sha256").hexdigest()

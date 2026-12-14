@@ -134,20 +134,56 @@ class ImageSourceTests(unittest.TestCase):
         self.assertFalse(list(context.rglob("*.sqlite3")))
         self.assertFalse(list(context.rglob("__pycache__")))
 
-    def test_disk_plans_keep_blueprints_private(self):
+    def test_qcow2_plan_keeps_blueprint_private(self):
         context = self.tmp / "context"
         tag = build.sources()[1]
-        for target, blueprint, kind in (("qcow2", "vm.toml", "qcow2"),
-                                        ("iso", "installer.toml", "anaconda-iso")):
-            with self.subTest(target=target):
-                image, disk = build.commands(target, tag, context, self.tmp / "output")
-                self.assertIn("--network=none", image)
-                self.assertEqual(image[image.index("--tag") + 1], tag)
-                self.assertEqual(image[-1], str(context))
-                self.assertEqual(disk[disk.index("--bootc-ref") + 1], tag)
-                self.assertEqual(disk[disk.index("--blueprint") + 1], str(self.tmp / blueprint))
-                self.assertEqual(disk[-1], kind)
-                self.assertNotIn("password", " ".join(image + disk).lower())
+        image, disk = build.commands("qcow2", tag, context, self.tmp / "output")
+        self.assertIn("--network=none", image)
+        self.assertEqual(image[image.index("--tag") + 1], tag)
+        self.assertEqual(image[-1], str(context))
+        self.assertEqual(disk, [
+            "sudo", "image-builder", "build", "--bootc-ref", tag, "--bootc-default-fs",
+            "ext4", "--blueprint", str(self.tmp / "vm.toml"),
+            "--output-dir", str(self.tmp / "output"), "qcow2",
+        ])
+        self.assertNotIn("password", " ".join(image + disk).lower())
+
+    def test_iso_is_blocked_before_staging_preflight_or_subprocess(self):
+        for flags in ([], ["--dry-run"]):
+            with self.subTest(flags=flags), \
+                    patch.object(sys, "argv", ["build.py", "iso", *flags]), \
+                    patch.object(build, "sources") as sources, \
+                    patch.object(build, "preflight") as preflight, \
+                    patch.object(build, "stage") as stage, \
+                    patch.object(subprocess, "run") as run:
+                with self.assertRaisesRegex(RuntimeError, "ISO creation is disabled.*qcow2"):
+                    build.main()
+                for call in (sources, preflight, stage, run):
+                    call.assert_not_called()
+
+    def test_iso_helpers_do_not_expose_an_alternate_build_path(self):
+        with self.assertRaisesRegex(RuntimeError, "ISO creation is disabled"):
+            build.commands("iso", "tag", self.tmp, self.tmp)
+        with self.assertRaisesRegex(RuntimeError, "ISO creation is disabled"):
+            build.preflight("iso")
+        with self.assertRaisesRegex(RuntimeError, "ISO creation is disabled"):
+            build.blueprint("iso", self.tmp)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_cli_iso_error_and_plan(self):
+        command = [sys.executable, "-I", "-B", str(ROOT / "os/build.py")]
+        blocked = subprocess.run(command + ["iso", "--dry-run"], capture_output=True,
+                                 text=True, timeout=20)
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("ISO creation is disabled", blocked.stderr)
+        self.assertIn("qcow2 --dry-run", blocked.stderr)
+        self.assertEqual(blocked.stdout, "")
+        plan = subprocess.check_output(command + ["plan"], text=True, timeout=20)
+        self.assertIn("ISO creation is disabled", plan)
+        self.assertNotIn("anaconda-iso", plan)
+        self.assertNotIn("bootc-installer", plan)
+        self.assertEqual(plan.count("sudo image-builder build"), 1)
+        self.assertIn(" qcow2\n", plan)
 
     def test_dry_run_rejects_unsupported_builder_without_invoking_tools(self):
         with patch.object(build.platform, "system", return_value="Windows"), \
@@ -175,17 +211,19 @@ class ImageSourceTests(unittest.TestCase):
 
     def test_disk_signature_and_digest_do_not_claim_boot(self):
         self.checkout()
-        for target, data in (("qcow2", b"QFI\xfbtest"), ("iso", b"\0" * 32769 + b"CD001test")):
-            with self.subTest(target=target):
-                output = self.simulate_disk(target, [data])
-                self.assertIn(hashlib.sha256(data).hexdigest(), output)
-                self.assertIn("NOT verified", output)
-                with self.assertRaisesRegex(ValueError, "fresh local output"):
-                    self.simulate_disk(target, [data])
+        data = b"QFI\xfbtest"
+        output = self.simulate_disk("qcow2", [data])
+        self.assertIn(hashlib.sha256(data).hexdigest(), output)
+        self.assertIn("NOT verified", output)
+        with self.assertRaisesRegex(ValueError, "fresh local output"):
+            self.simulate_disk("qcow2", [data])
 
-    def test_disk_format_and_ambiguous_output_fail_closed(self):
+    def test_disk_format_fails_closed(self):
         self.checkout()
         with self.assertRaisesRegex(ValueError, "signature mismatch"):
             self.simulate_disk("qcow2", [b"not a disk"])
+
+    def test_ambiguous_output_fails_closed(self):
+        self.checkout()
         with self.assertRaisesRegex(RuntimeError, "exactly one"):
-            self.simulate_disk("iso", [b"first", b"second"])
+            self.simulate_disk("qcow2", [b"first", b"second"])
