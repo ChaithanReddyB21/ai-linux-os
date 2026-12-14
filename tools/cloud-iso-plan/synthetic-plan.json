@@ -1,0 +1,74 @@
+{
+  "version": "2",
+  "sources": {"org.osbuild.containers-storage": {"items": {
+    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {},
+    "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {}
+  }}},
+  "pipelines": [
+    {"name": "build", "runner": "org.osbuild.fedora45", "stages": [
+      {"type":"org.osbuild.container-deploy", "options":{"remove-signatures":true},
+       "inputs":{"images":{"type":"org.osbuild.containers-storage","origin":"org.osbuild.source",
+        "references":{"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"name":"localhost/dusk-installer:fedora45-v1"}}}}},
+      {"type":"org.osbuild.selinux", "options":{
+       "file_contexts":"etc/selinux/targeted/contexts/files/file_contexts","exclude_paths":["/sysroot"],
+       "labels":{"/usr/bin/ostree":"system_u:object_r:install_exec_t:s0",
+                 "/usr/bin/mount":"system_u:object_r:install_exec_t:s0",
+                 "/usr/bin/umount":"system_u:object_r:install_exec_t:s0"}}}
+    ]},
+    {"name":"os-tree", "build":"name:build", "stages":[
+      {"type":"org.osbuild.container-deploy", "options":{"remove-signatures":true},
+       "inputs":{"images":{"type":"org.osbuild.containers-storage","origin":"org.osbuild.source",
+        "references":{"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"name":"localhost/dusk-installer:fedora45-v1"}}}}},
+      {"type":"org.osbuild.skopeo", "options":{"destination":{"type":"containers-storage"}},
+       "inputs":{"images":{"type":"org.osbuild.containers-storage","origin":"org.osbuild.source",
+        "references":{"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb":{"name":"localhost/ai-linux-os:dev-121b2bc29264ef4a"}}}}}
+    ]},
+    {"name":"efiboot-tree", "build":"name:build", "stages":[
+      {"type":"org.osbuild.grub2.iso","options":{
+        "product":{"name":"Fedora Linux","version":"45"},"kernel":{"dir":"/images/pxeboot",
+        "opts":["root=live:CDLABEL=DUSK_F45_X86_64","rd.live.image","quiet","rhgb","enforcing=0"]},
+        "isolabel":"DUSK_F45_X86_64","architectures":["X64"],"vendor":"fedora",
+        "troubleshooting":false,"test":false,"install":false,
+        "custom":[{"name":"Install Dusk (offline)",
+                   "linux":"/images/pxeboot/vmlinuz root=live:CDLABEL=DUSK_F45_X86_64 rd.live.image enforcing=1 inst.webui",
+                   "initrd":"/images/pxeboot/initrd.img"}],"config":{"timeout":5}}}
+    ]},
+    {"name":"bootiso-tree","build":"name:build","stages":[
+      {"type":"org.osbuild.mkdir","options":{"paths":[{"path":"/images"},{"path":"/images/pxeboot"},{"path":"/LiveOS"}]}},
+      {"type":"org.osbuild.copy","options":{"paths":[
+        {"from":"input://tree/lib/modules/7.3.8-300.fc45.x86_64/vmlinuz","to":"tree:///images/pxeboot/vmlinuz"},
+        {"from":"input://tree/lib/modules/7.3.8-300.fc45.x86_64/initramfs.img","to":"tree:///images/pxeboot/initrd.img"}]},
+       "inputs":{"tree":{"type":"org.osbuild.tree","origin":"org.osbuild.pipeline","references":["name:os-tree"]}}},
+      {"type":"org.osbuild.chmod","options":{"items":{"/images/pxeboot/vmlinuz":{"mode":"0644"},"/images/pxeboot/initrd.img":{"mode":"0644"}}}},
+      {"type":"org.osbuild.squashfs","options":{"filename":"LiveOS/squashfs.img","compression":{"method":"zstd"},
+        "exclude_paths":["boot/efi/.*","boot/grub2/.*","boot/config-.*","boot/initramfs-.*","boot/loader/.*","boot/symvers-.*","boot/System.map-.*",
+                         "usr/lib/sysimage/rpm/.*","var/lib/rpm/.*","var/lib/yum/.*","var/lib/dnf/.*"]},
+       "inputs":{"tree":{"type":"org.osbuild.tree","origin":"org.osbuild.pipeline","references":["name:os-tree"]}}},
+      {"type":"org.osbuild.grub2.iso.legacy","options":{
+        "product":{"name":"Fedora Linux","version":"45"},"kernel":{"dir":"/images/pxeboot",
+        "opts":["root=live:CDLABEL=DUSK_F45_X86_64","rd.live.image","quiet","rhgb","enforcing=0"]},
+        "isolabel":"DUSK_F45_X86_64","troubleshooting":false,"test":false,"install":false,
+        "custom":[{"name":"Install Dusk (offline)",
+                   "linux":"/images/pxeboot/vmlinuz root=live:CDLABEL=DUSK_F45_X86_64 rd.live.image enforcing=1 inst.webui",
+                   "initrd":"/images/pxeboot/initrd.img"}],"config":{"timeout":5}}},
+      {"type":"org.osbuild.grub2.inst","options":{"filename":"images/eltorito.img","platform":"i386-pc",
+        "core":{"type":"mkimage","partlabel":"gpt","filesystem":"iso9660"},"prefix":{"path":"/boot/grub2"}}},
+      {"type":"org.osbuild.truncate","options":{"filename":"images/efiboot.img","size":"20971520"}},
+      {"type":"org.osbuild.mkfs.fat","options":{"volid":"23AF4960"},
+       "devices":{"device":{"type":"org.osbuild.loopback","options":{"filename":"images/efiboot.img","size":40960,"lock":true}}}},
+      {"type":"org.osbuild.copy","options":{"paths":[{"from":"input://root-tree/","to":"mount://-/"}]},
+       "inputs":{"root-tree":{"type":"org.osbuild.tree","origin":"org.osbuild.pipeline","references":["name:efiboot-tree"]}},
+       "devices":{"-":{"type":"org.osbuild.loopback","options":{"filename":"images/efiboot.img","size":40960}}},
+       "mounts":[{"name":"-","type":"org.osbuild.fat","source":"-","target":"/"}]},
+      {"type":"org.osbuild.copy","options":{"paths":[{"from":"input://root-tree/EFI","to":"tree:///"}]},
+       "inputs":{"root-tree":{"type":"org.osbuild.tree","origin":"org.osbuild.pipeline","references":["name:efiboot-tree"]}}},
+      {"type":"org.osbuild.discinfo","options":{"basearch":"x86_64","release":"45"}}
+    ]},
+    {"name":"bootiso","build":"name:build","stages":[
+      {"type":"org.osbuild.xorrisofs","options":{"filename":"install.iso","volid":"DUSK_F45_X86_64","sysid":"LINUX",
+       "boot":{"image":"images/eltorito.img","catalog":"boot.cat"},"efi":"images/efiboot.img","isolevel":3,"grub2mbr":"/usr/lib/grub/i386-pc/boot_hybrid.img"},
+       "inputs":{"tree":{"type":"org.osbuild.tree","origin":"org.osbuild.pipeline","references":["name:bootiso-tree"]}}},
+      {"type":"org.osbuild.implantisomd5","options":{"filename":"install.iso"}}
+    ]}
+  ]
+}
