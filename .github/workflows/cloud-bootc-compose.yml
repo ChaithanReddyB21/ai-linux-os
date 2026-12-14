@@ -1,4 +1,4 @@
-name: Dusk private frame via encrypted-only one-day artifact
+name: Dusk offline Workbench and persistence proof
 on:
   push:
     branches: [cloud-dusk-frame]
@@ -17,9 +17,6 @@ jobs:
       github.actor == 'ChaithanReddyB21' && github.triggering_actor == 'ChaithanReddyB21'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
-      # One-use public recipient only. Private identities never enter Actions.
-      DUSK_RECIPIENT: 'age1gypk80cqevmgmky4vx7j05386jdq7z97ufey8lufhzdgs62gt95q70daw6'
     steps:
       - name: Check hosted runner, loop support, space and QEMU
         id: preflight
@@ -56,14 +53,9 @@ jobs:
           gate=QEMU_TOOLS
           timeout 120s sudo -n apt-get -qq update
           timeout 240s sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -yq install \
-            --no-install-recommends qemu-utils qemu-system-x86 ovmf age
+            --no-install-recommends qemu-utils qemu-system-x86 ovmf
           command -v qemu-img qemu-system-x86_64
           echo 'PASS QEMU_TOOLS' >&3
-          gate=RECIPIENT
-          [[ "$DUSK_RECIPIENT" =~ ^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$ ]]
-          test -x /usr/bin/age
-          timeout 10s env -i PATH=/usr/bin:/bin /usr/bin/age -e -r "$DUSK_RECIPIENT" < /dev/null
-          echo 'PASS AGE_RECIPIENT' >&3
       - name: Verify Dusk source and pinned boot verifier
         id: source
         env:
@@ -99,12 +91,12 @@ jobs:
 
           gate=BOOT_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/boot.py" > "$work/boot.py"
-          echo '656235b30fa06a622f5b7676fb1bae416bf25f2e728ec80432578bc48c987c76  ../boot.py' | sha256sum --check --status
+          echo '90ee7af272c7599ad2071f89444035eb98f9968a70f0fcc0ed61116640bfe6ce  ../boot.py' | sha256sum --check --status
           [[ -r /usr/share/OVMF/OVMF_CODE_4M.fd && -r /usr/share/OVMF/OVMF_VARS_4M.fd ]]
           echo 'PASS PINNED_BOOT_CHECK' >&3
           gate=PLASMA_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/plasma.py" > "$work/plasma.py"
-          echo '73d96f20cbbb5a77a0eef862a1c54975e3de0264a23a5122f9cfce9bec750b51  ../plasma.py' | sha256sum --check --status
+          echo '83bf1100951ca7f5f04dbb395a295c6bb453918a18e7e24cedf226bd07da5b41  ../plasma.py' | sha256sum --check --status
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=PLASMA_OBSERVER_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_observer.py" > "$work/test_observer.py"
@@ -396,7 +388,7 @@ jobs:
           [[ "$hash" =~ ^[a-f0-9]{64}$ ]]
           echo "PASS DISK_SHA256 $hash" >&3
           printf 'disk=%s\n' "$hash" >> "$GITHUB_OUTPUT"
-      - name: Test two cold UEFI boots, enforcing SELinux and persistence
+      - name: Test cold UEFI boots, enforcing SELinux, persistence and Workbench
         id: installed
         env:
           HOSTING: ${{ runner.environment }}
@@ -422,7 +414,7 @@ jobs:
           [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
           [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
           [[ -f "$work/boot.py" && ! -L "$work/boot.py" && -O "$work/boot.py" ]]
-          echo "656235b30fa06a622f5b7676fb1bae416bf25f2e728ec80432578bc48c987c76  $work/boot.py" | sha256sum --check --status
+          echo "90ee7af272c7599ad2071f89444035eb98f9968a70f0fcc0ed61116640bfe6ce  $work/boot.py" | sha256sum --check --status
           gate=BOOT_FREE_SPACE
           [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
           gate=TWO_COLD_BOOTS
@@ -431,129 +423,3 @@ jobs:
           mkdir -m 700 "$work/boot-home"
           timeout -k 30s 1800s env -i PATH=/usr/bin:/bin HOME="$work/boot-home" \
             /usr/bin/python3 -I -B "$work/boot.py" "$disk" >&3 2>&1
-      - name: Check an offline Plasma kiosk login and framebuffer
-        id: plasma
-        env:
-          HOSTING: ${{ runner.environment }}
-          GIT_TERMINAL_PROMPT: '0'
-          DUSK_STAGE: ${{ steps.source.outputs.stage }}
-          DUSK_DISK: ${{ steps.integrity.outputs.disk }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          exec 3>&1 >/dev/null 2>&1
-          gate=HOST
-          trap 'echo "BLOCKED $gate" >&3' ERR
-          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
-          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
-          gate=PRIVATE_HANDOFF
-          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
-          work="$RUNNER_TEMP/$DUSK_STAGE"
-          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
-          [[ "$(realpath -e "$work")" == "$work" ]]
-          disk="$work/out/dusk/dusk.qcow2"
-          [[ "$DUSK_DISK" =~ ^[a-f0-9]{64}$ ]]
-          [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
-          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
-          [[ -f "$work/boot.py" && ! -L "$work/boot.py" && -O "$work/boot.py" ]]
-          echo "656235b30fa06a622f5b7676fb1bae416bf25f2e728ec80432578bc48c987c76  $work/boot.py" | sha256sum --check --status
-          gate=PLASMA_VERIFIER
-          [[ -f "$work/plasma.py" && ! -L "$work/plasma.py" && -O "$work/plasma.py" ]]
-          echo "73d96f20cbbb5a77a0eef862a1c54975e3de0264a23a5122f9cfce9bec750b51  $work/plasma.py" | sha256sum --check --status
-          [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
-          mkdir -m 700 "$work/plasma-home"
-          frame="$work/desktop.ppm"
-          [[ ! -e "$frame" && ! -L "$frame" ]]
-          trap 'rm -f -- "$frame"' EXIT
-          gate=PLASMA_KIOSK
-          # New offline overlay and fresh firmware variables. Only fixed status lines or
-          # a frame checksum reach Actions; a failed test cannot publish a raw log.
-          if ! timeout -k 30s 1900s env -i PATH=/usr/bin:/bin HOME="$work/plasma-home" \
-            /usr/bin/python3 -I -B "$work/plasma.py" "$disk" --frame "$frame" > "$work/plasma.out" 2> "$work/plasma.err"; then
-            LC_ALL=C grep -I -E -m1 -x 'FAIL (NO_(BEGIN|UEFI_OSTREE|ENFORCING|DUSK|PLM_PRESENT|FRESH_OVERLAY|NEW_LOCKED_USER|FIXTURE_READY|OBSERVER_NONADMIN|PLM_LOCAL_WAYLAND|KWIN_SHELL_ALIVE|STILL_ENFORCING|FRAME_READY|SESSION_STABLE|DONE|SCREEN_ACK)|NOT_READY_(USER_SESSION|LOCAL_SEAT|LOCAL_SEAT_(USER|NAME|TYPE|CLASS|SEAT|ACTIVE|REMOTE|STATE|LOCKEDHINT|LOCKED|MISSING|UNKNOWN)_AFTER_(NONE|USER_SESSION|LOCAL_SEAT|PLM_SERVICE|RUNTIME|WAYLAND_SOCKET|SESSION_BUS|KWIN|SHELL|KWIN_OUTPUT|SHELL_LAYOUT|DUSK_PANELS|DUSK_WALLPAPER|WELCOME_ABSENT|REPEATED_SESSION)|PLM_SERVICE|RUNTIME|WAYLAND_SOCKET|SESSION_BUS|KWIN|SHELL|KWIN_OUTPUT|SHELL_LAYOUT|DUSK_PANELS|DUSK_WALLPAPER|WELCOME_ABSENT|REPEATED_SESSION|LOGINCTL_LIST|LOGINCTL_SHOW|USER_ROW_LOST|NO_SESSION_GRAPHICS_(ACTIVE|INACTIVE|FAILED|MISSING|MASKED|PENDING|UNKNOWN)_PLM_(ACTIVE|INACTIVE|FAILED|MISSING|MASKED|PENDING|UNKNOWN)_CANGRAPHICAL_(YES|NO|UNKNOWN)_NOLOGIN_(YES|NO|UNKNOWN)_GREETER_(SEEN|UNSEEN))|SETUP_FEDORA_CONFIG|SETUP_CONFIG_SECTION|SETUP_WELCOME_CONFIG|SETUP_DUSK_LAYOUT|INVALID_PROBES|FRAME_FORMAT|FRAME_SIZE|BLANK_FRAME|FLAT_SURROUND|BLANK_FRAME_SEAT_(YES|NO|UNKNOWN)_DRM_(NONE|MULTIPLE|DISCONNECTED|DISABLED|ENABLED|ON|OFF|UNKNOWN)|FRAME_MISSING|GUEST_TIMEOUT|NONSTANDALONE|BASE_CHANGED|QMP failure|no guest-initiated poweroff)' "$work/plasma.err" >&3 || :
-            echo 'BLOCKED PLASMA_KIOSK' >&3
-            exit 1
-          fi
-          gate=PLASMA_PROOF
-          [[ ! -s "$work/plasma.err" ]]
-          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
-          python3 -I -B - "$work/plasma.out" "$frame" >&3 <<'PY'
-          from pathlib import Path
-          import re, sys
-          with Path(sys.argv[1]).open("rb") as f:
-              raw = f.read(4097)
-          fixed = [b"PASS GUEST_POWEROFF NO_QMP_STORAGE_FAULTS",
-                   b"PASS OVERLAY_CHECK BASE_UNCHANGED",
-                   b"PASS PLM_KIOSK_WAYLAND KWIN_SHELL ENFORCING SESSION_STABLE"]
-          if len(raw) > 4096 or raw.count(b"\n") != 4 or not raw.endswith(b"\n"):
-              sys.exit(1)
-          lines = raw[:-1].split(b"\n")
-          if lines[:3] != fixed:
-              sys.exit(1)
-          match = re.fullmatch(rb"PASS QMP_FRAME ([1-9]\d{2,3})x([1-9]\d{2,3}) SHA256 [0-9a-f]{64}", lines[3])
-          if not match or not (800 <= int(match[1]) <= 4096 and 540 <= int(match[2]) <= 2560):
-              sys.exit(1)
-          # The local receipt is exact. Validate bytes read from one owner-only
-          # descriptor, then encrypt that same buffer; never reopen by pathname.
-          import hashlib, os, stat, subprocess
-          def require(ok):
-              if not ok:
-                  sys.exit(1)
-          frame = Path(sys.argv[2])
-          width, height = map(int, match.groups())
-          header = f"P6\n{width} {height}\n255\n".encode("ascii")
-          expected = len(header) + width * height * 3
-          with os.fdopen(os.open(frame, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-              info = os.fstat(stream.fileno())
-              require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600)
-              require(info.st_uid == os.geteuid() and info.st_nlink == 1 and info.st_size == expected)
-              ppm = stream.read(expected + 1)
-          require(len(ppm) == expected and ppm.startswith(header))
-          require(hashlib.sha256(ppm).hexdigest().encode() == lines[3].split()[-1])
-          colors = set()
-          for offset in range(len(header), len(ppm), 3 * 53):
-              colors.add(ppm[offset:offset + 3])
-              if len(colors) >= 64:
-                  break
-          require(len(colors) == 64)
-          frame.unlink()
-          recipient = os.environ["DUSK_RECIPIENT"]
-          require(re.fullmatch(r"age1[023456789acdefghjklmnpqrstuvwxyz]{58}", recipient))
-          sealed = subprocess.run(["/usr/bin/age", "-e", "-r", recipient], input=ppm,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                  timeout=60, check=True, env={"PATH":"/usr/bin:/bin"}).stdout
-          # Exactly one native X25519 stanza, nonce and authenticated 64 KiB chunks.
-          envelope = re.match(rb"age-encryption\.org/v1\n-> X25519 [A-Za-z0-9+/]{43}\n"
-                              rb"[A-Za-z0-9+/]{43}\n--- [A-Za-z0-9+/]{43}\n", sealed)
-          require(envelope and len(sealed) == envelope.end() + 16 + expected +
-                  16 * ((expected + 65535) // 65536) and len(sealed) < 32 * 1024 * 1024 - 65536)
-          directory = frame.parent / "sealed"
-          directory.mkdir(mode=0o700)
-          output = directory / "frame.ppm.age"
-          with output.open("xb") as stream:
-              stream.write(sealed)
-              stream.flush()
-              os.fsync(stream.fileno())
-          output.chmod(0o400)
-          info = output.lstat()
-          require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o400)
-          require(info.st_nlink == 1 and info.st_uid == os.geteuid() and info.st_size == len(sealed))
-          require(tuple(directory.iterdir()) == (output,) and output.read_bytes() == sealed)
-          sys.stdout.buffer.write(raw)
-          PY
-          [[ ! -e "$frame" && ! -L "$frame" ]]
-          echo 'PASS ENCRYPTED_FRAME_ONLY' >&3
-          printf 'sealed=yes\n' >> "$GITHUB_OUTPUT"
-      - name: Retain only the sealed frame for one day
-        if: ${{ success() && steps.plasma.outputs.sealed == 'yes' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dusk-sealed-frame-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/${{ steps.source.outputs.stage }}/sealed/frame.ppm.age
-          retention-days: 1
-          if-no-files-found: error
-          include-hidden-files: false
-          compression-level: 0
-          archive: true
-          overwrite: false

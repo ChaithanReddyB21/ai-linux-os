@@ -91,6 +91,144 @@ for p in ("/usr/bin/ai-linux-os", "/usr/share/ai-linux-os/dusk/Dusk.png"):
 emit("APP_LABELS")
 help_text = subprocess.check_output(["/usr/bin/ai-linux-os", "--help"], timeout=60)
 need(b"--open-agent-desk" in help_text.split(), "WORKBENCH_CLI")
+"""Private Workbench test for the offline installed-Dusk VM probe only."""
+import contextlib
+import hashlib
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import signal
+import stat
+import subprocess
+import tempfile
+
+
+def require(value):
+    if not value:
+        raise ValueError("fixture check failed")
+
+
+def check(state):
+    """Call only inside the DynamicUser boot fixture after disk/manifest checks."""
+    require(os.geteuid() != 0)
+    require(not any(int(s.split()[1], 16) for s in Path("/proc/self/status").read_text().splitlines()
+                    if s.startswith("CapEff:")))
+    mode = state.stat()
+    require(stat.S_ISDIR(mode.st_mode) and mode.st_uid == os.geteuid()
+            and stat.S_IMODE(mode.st_mode) == 0o700)
+    manifest = Path("/usr/lib/ai-linux-os/BUILD-INFO.json").read_bytes()
+    require(hashlib.sha256(manifest).hexdigest() ==
+            "121b2bc29264ef4a6f33243932b465ca12e7f01a4a90fdf4d151c7e397a36535")
+    digests = json.loads(manifest)["sources"]
+    launcher = Path("/usr/bin/ai-linux-os")
+    require(hashlib.sha256(launcher.read_bytes()).hexdigest() == digests["ai-linux-os"])
+    with tempfile.TemporaryDirectory(dir=state, prefix="wb-") as tmp:
+        home = Path(tmp)
+        env = {"PATH": "/usr/bin:/bin", "HOME": tmp, "XDG_STATE_HOME": tmp,
+               "TMPDIR": tmp, "LANG": "C.UTF-8", "TZ": "UTC"}
+        args = [str(launcher), "--state-dir", str(home / "state"), "--port", "0"]
+
+        @contextlib.contextmanager
+        def session():
+            with subprocess.Popen(args, cwd=home, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  start_new_session=True) as p:
+                try:
+                    with selectors.DefaultSelector() as sel:
+                        sel.register(p.stdout, selectors.EVENT_READ)
+                        require(sel.select(timeout=65))
+                    match = re.fullmatch(rb"http://127\.0\.0\.1:([1-9][0-9]{3,4})/\n",
+                                         os.read(p.stdout.fileno(), 128))
+                    require(match and 1024 <= int(match[1]) <= 65535)
+                    port = int(match[1])
+
+                    def request(path, body=None, token=None, code=200):
+                        require(p.poll() is None)
+                        conn = HTTPConnection("127.0.0.1", port, timeout=12)
+                        try:
+                            headers = {"Origin": f"http://127.0.0.1:{port}",
+                                       "Content-Type": "application/json"}
+                            if token is not None:
+                                headers["X-AIOS-CSRF"] = token
+                            if body is None:
+                                conn.request("GET", path)
+                            else:
+                                conn.request("POST", path, json.dumps(body), headers)
+                            r = conn.getresponse()
+                            data = r.read(524289)
+                            require(r.status == code and r.getheader("Cache-Control") == "no-store")
+                            require(0 < len(data) <= 524288
+                                    and str(len(data)) == r.getheader("Content-Length"))
+                            if path.startswith("/api/"):
+                                require(r.getheader("Content-Type") == "application/json")
+                                return json.loads(data)
+                            return data
+                        finally:
+                            conn.close()
+
+                    yield request
+                    require(p.poll() is None)
+                finally:
+                    if p.poll() is None:
+                        p.send_signal(signal.SIGINT)
+                        try:
+                            p.wait(timeout=15)
+                        except subprocess.TimeoutExpired:
+                            p.kill()
+                            p.wait()
+            require(p.returncode == 0)
+
+        def snapshot(http):
+            status = http("/api/status")
+            require(status["routines_available"] is True and status["usage"]["api_enabled"] is False
+                    and status["usage"]["spent_tokens"] == 0 and status["agent"]["available"] is False)
+            require(re.fullmatch(r"[A-Za-z0-9_-]{43}", status["command_token"]))
+            return status
+
+        title = "Dusk offline routine check"
+        with session() as http:
+            for name in ("index.html", "app.js", "styles.css", "mark.svg"):
+                data = http("/" if name == "index.html" else "/" + name)
+                require(hashlib.sha256(data).hexdigest() == digests["payload/ui/" + name])
+            s = snapshot(http)
+            require(s["today"] == [] and s["routines"] == [])
+            command = {"command": "add-routine", "title": title, "at": "08:30",
+                       "tz": "Asia/Kolkata", "days": [0, 2, 4]}
+            http("/api/command", command, code=403)
+            require(snapshot(http)["routines"] == [])
+            token = s["command_token"]
+            new = http("/api/command", command, token)
+            item = new["result"]
+            require(new["ok"] is True and item["title"] == title and item["paused"] is False
+                    and type(item["id"]) is int and item["id"] > 0)
+        with session() as http:
+            restarted = snapshot(http)
+            require(restarted["command_token"] != token)
+            require(len(restarted["routines"]) == 1)
+            saved = restarted["routines"][0]
+            require(saved["title"] == title and saved["id"] == item["id"]
+                    and saved["at"] == "08:30" and saved["tz"] == "Asia/Kolkata"
+                    and saved["days"] == [0, 2, 4] and saved["paused"] is False)
+            pause = {"command": "pause-routine", "id": item["id"]}
+            http("/api/command", pause, token, code=403)
+            require(snapshot(http)["routines"][0]["paused"] is False)
+            result = http("/api/command", pause, restarted["command_token"])
+            require(result["ok"] is True and snapshot(http)["routines"][0]["paused"] is True)
+    return True
+
+
+def installed_workbench(state):
+    try:
+        return check(state)
+    except Exception:
+        return False
+
+if phase == 2:
+    need(installed_workbench(state), "WORKBENCH_OFFLINE")
+
 boot = str(uuid.UUID(P("/proc/sys/kernel/random/boot_id").read_text().strip()))
 marker = state / "proof"
 if phase == 1:
@@ -186,7 +324,7 @@ def validate_markers(serial, nonce, phase, prior):
     # Fixed non-private values only; never echo arbitrary guest or monitor text.
     expected = ["START", "NONADMIN", "UEFI", "FEDORA_OSTREE", "ENFORCING",
                 "INSTALLED_EXT4", "PINNED_BUILD", "DUSK_INTEGRITY", "APP_LABELS", "WORKBENCH_CLI"]
-    expected += ["WROTE_MARKER"] if phase == 1 else ["RESTORED_MARKER", "PRIOR:" + prior]
+    expected += ["WROTE_MARKER"] if phase == 1 else ["WORKBENCH_OFFLINE", "RESTORED_MARKER", "PRIOR:" + prior]
     for i, item in enumerate(expected):
         need(i < len(toks) and toks[i] == item, "no verified " + item.split(":")[0])
     tail = toks[len(expected):]
@@ -249,7 +387,8 @@ def start(work, accel, nonce, phase, prior):
     evidence = validate_markers(serial.read_text(encoding="ascii", errors="replace"), nonce, phase, prior)
     validate_shutdown((work / "monitor").read_bytes(), p.returncode, (work / "errors").read_bytes())
     print(f"PASS BOOT {phase}: UEFI FEDORA_OSTREE INSTALLED_EXT4 ENFORCING DUSK_INTEGRITY "
-          f"APP_LABELS WORKBENCH_CLI {evidence[1]} GUEST_POWEROFF {int(time.monotonic()-before)}s", flush=True)
+          f"APP_LABELS WORKBENCH_CLI " + ("WORKBENCH_OFFLINE " if phase == 2 else "") +
+          f"{evidence[1]} GUEST_POWEROFF {int(time.monotonic()-before)}s", flush=True)
     return evidence[0]
 
 
