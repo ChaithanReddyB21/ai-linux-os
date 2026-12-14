@@ -20,13 +20,14 @@ class Observer(unittest.TestCase):
         src = p.SETUP[p.SETUP.index('def seed_welcome():'):p.SETUP.index('updated = config.replace')]
         self.assertLess(p.SETUP.index('"NEW_LOCKED_USER"'),p.SETUP.index(src))
         self.assertLess(p.SETUP.index(src),p.SETUP.index('emit("FIXTURE_READY")'))
-        for case in ('new', 'skel', 'wrong-home', 'bad-mode', 'file', 'link', 'directory-link', 'relabel', 'lock-file', 'lock-link'):
+        for case in ('new', 'skel', 'wrong-home', 'bad-mode', 'file', 'link', 'directory-link', 'relabel', 'lock-file', 'lock-link', 'wallet-file', 'wallet-link'):
             with self.subTest(case=case), TemporaryDirectory() as root:
                 home = Path(root, 'var/home/duskkiosk')
                 home.mkdir(parents=True, mode=0o700)
                 directory = home / '.config'
                 welcome = directory / 'plasma-welcomerc'
                 lock = directory / 'kscreenlockerrc'
+                wallet = directory / 'kwalletrc'
                 target = Path(root, 'other')
                 target.mkdir()
                 if case == 'directory-link':
@@ -37,6 +38,8 @@ class Observer(unittest.TestCase):
                 if case == 'file': welcome.write_bytes(b'untouched')
                 if case == 'lock-link': lock.symlink_to(target/'untouched')
                 if case == 'lock-file': lock.write_bytes(b'untouched')
+                if case == 'wallet-link': wallet.symlink_to(target/'untouched')
+                if case == 'wallet-file': wallet.write_bytes(b'untouched')
                 if case == 'bad-mode': directory.chmod(0o777)
                 def require(ok, reason):
                     if not ok: raise p.Failure(reason)
@@ -51,7 +54,9 @@ class Observer(unittest.TestCase):
                 if case in ('new','skel'):
                     exec(compile(src, '<seed>', 'exec'), ns)
                     self.assertEqual(calls, [('/usr/sbin/restorecon', str(directory), str(path))
-                                             for path in (welcome, lock)])
+                                             for path in (welcome, lock, wallet)])
+                    self.assertEqual(stat.S_IMODE(wallet.stat().st_mode), 0o600)
+                    self.assertEqual(wallet.read_bytes(), b'[Wallet]\nEnabled=false\n')
                     self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
                     self.assertEqual(lock.read_bytes(), b'[Daemon]\nAutolock=true\nTimeout=25\n')
                     self.assertEqual(stat.S_IMODE(welcome.stat().st_mode),0o600)
@@ -60,6 +65,7 @@ class Observer(unittest.TestCase):
                     with self.assertRaisesRegex(p.Failure,'^WELCOME_CONFIG$'):
                         exec(compile(src, '<seed>', 'exec'), ns)
                     self.assertEqual(list(target.iterdir()), [])
+                    if case == 'wallet-file': self.assertEqual(wallet.read_bytes(), b'untouched')
                     if case == 'lock-file': self.assertEqual(lock.read_bytes(), b'untouched')
                     if case == 'file': self.assertEqual(welcome.read_bytes(), b'untouched')
 
@@ -159,6 +165,7 @@ class Observer(unittest.TestCase):
         ns['wayland'] = lambda: failure != 'WAYLAND_SOCKET'
         ns['has_output'] = lambda: failure != 'KWIN_OUTPUT'
         ns['shell_layout'] = lambda: failure != 'SHELL_LAYOUT'
+        ns['dusk_query'] = lambda script: failure != ('DUSK_PANELS' if script == ns['DUSK_PANELS_QUERY'] else 'DUSK_WALLPAPER')
         result = io.StringIO()
         with contextlib.redirect_stdout(result):
             for failure in p.PROBES[:-1]:
@@ -259,6 +266,25 @@ class Observer(unittest.TestCase):
             self.assertFalse(ns['shell_layout']())
         reply = 's "READY"'
         self.assertTrue(ns['shell_layout']())
+
+    def test_dusk_probes_are_fixed_and_read_only(self):
+        def read(*args):
+            self.assertIn('--auto-start=no', args)
+            self.assertEqual(args[-6:-1], ('org.kde.plasmashell','/PlasmaShell','org.kde.PlasmaShell',
+                                          'evaluateScript','s'))
+            self.assertEqual(args[-1], script)
+            return reply
+        ns = self.startup(read)
+        self.assertIn('widgetById', ns['DUSK_PANELS_QUERY'])
+        self.assertIn('readConfig("Image", "")', ns['DUSK_WALLPAPER_QUERY'])
+        for key in ('DUSK_PANELS_QUERY', 'DUSK_WALLPAPER_QUERY'):
+            script = ns[key]
+            for write in ('writeConfig(', 'remove(', 'addWidget(', 'new Panel('):
+                self.assertNotIn(write, script)
+            for reply in ['s "WAIT"', '', 's "READY" trailing', 'b true', 's "READY"\\ns "PRIVATE"']:
+                self.assertFalse(ns['dusk_query'](script))
+            reply = 's "READY"'
+            self.assertTrue(ns['dusk_query'](script))
 
     def test_login_client_and_loss(self):
         def read(cmd, op, *args):

@@ -93,6 +93,81 @@ u = pwd.getpwnam(user)
 check(1000 <= u.pw_uid < 60000 and read("/usr/bin/passwd", "-S", user).split()[1] in ("L","LK")
       and set(os.getgrouplist(user, u.pw_gid)) == {u.pw_gid} and
       grp.getgrgid(u.pw_gid).gr_name == user, "NEW_LOCKED_USER")
+# Disposable overlay only: preselect Dusk in a fresh local Plasma account.
+def seed_dusk():
+    def guard(ok):
+        require_fixture(ok, "DUSK_LAYOUT")
+    home = P(u.pw_dir)
+    roots = (P("/home/duskkiosk"), P("/var/home/duskkiosk"))
+    guard(user == "duskkiosk" and home in roots and not home.is_symlink())
+    home = home.resolve(strict=True)
+    guard(home in roots)
+    def verify_dir(path):
+        st = path.lstat()
+        guard(stat.S_ISDIR(st.st_mode) and st.st_uid == u.pw_uid
+              and not (st.st_mode & 0o022))
+    verify_dir(home)
+    def asset(name, digest):
+        file = P("/usr/share/ai-linux-os/dusk") / name
+        st = file.lstat()
+        guard(stat.S_ISREG(st.st_mode) and st.st_uid == 0
+              and not (st.st_mode & 0o022) and 0 < st.st_size <= 4194304)
+        data = file.read_bytes()
+        guard(hashlib.sha256(data).hexdigest() == digest)
+        return data
+    layout = asset("layout.js", "5dc396dacb5e14535628484b05c924c294207c0b0e03c71c64217626612cc137")
+    asset("Dusk.png", "67c79b6d472f92334e5b2b096d249868726c2b6cc3ae09e3a23bc409ffdb49d9")
+    end = b'})("preview");\n'
+    guard(layout.endswith(end) and layout.count(end) == 1)
+    apply = layout[:-len(end)] + b'})("apply");\n'
+    apply += b"""(function () {
+    const ds = desktops();
+    for (var i = 0; i < ds.length; i++) {
+        const d = ds[i];
+        d.wallpaperPlugin = "org.kde.image";
+        d.currentConfigGroup = ["Wallpaper","org.kde.image","General"];
+        d.writeConfig("Image", "file:///usr/share/ai-linux-os/dusk/Dusk.png");
+    }
+})();
+"""
+    labels = []
+    def directory(parent, name, exclusive=False):
+        target = parent / name
+        if exclusive or not os.path.lexists(target):
+            target.mkdir(mode=0o700)
+            os.chown(target, u.pw_uid, u.pw_gid, follow_symlinks=False)
+            labels.append(str(target))
+        verify_dir(target)
+        return target
+    def file(path, data):
+        with path.open("xb") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(data)
+            f.flush()
+            os.fchown(f.fileno(), u.pw_uid, u.pw_gid)
+            os.fsync(f.fileno())
+        st = path.lstat()
+        guard(stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+              and st.st_uid == u.pw_uid and st.st_gid == u.pw_gid
+              and stat.S_IMODE(st.st_mode) == 0o600 and path.read_bytes() == data)
+        labels.append(str(path))
+    cfg = directory(home, ".config")
+    guard(not os.path.lexists(cfg / "plasma-org.kde.plasma.desktop-appletsrc")
+          and not os.path.lexists(cfg / "kdeglobals"))
+    root = home
+    for name in (".local", "share", "plasma", "look-and-feel"):
+        root = directory(root, name)
+    pkg = directory(root, "org.dusk.fixture", True)
+    scripts = directory(directory(pkg, "contents", True), "layouts", True)
+    file(pkg / "metadata.json", b'{"KPackageStructure":"Plasma/LookAndFeel","KPlugin":{"Id":"org.dusk.fixture","Name":"Dusk test session","Version":"1.0"}}\n')
+    file(scripts / "org.kde.plasma.desktop-layout.js", apply)
+    file(cfg / "kdeglobals", b"[KDE]\nLookAndFeelPackage=org.dusk.fixture\n")
+    read("/usr/sbin/restorecon", *labels)
+try:
+    seed_dusk()
+except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+    require_fixture(False, "DUSK_LAYOUT")
+
 # Fedora Plasma Welcome starts from kded. Seed only this fresh, locked
 # test user's KConfig before login, never /etc/skel or the installed OS.
 def seed_welcome():
@@ -114,6 +189,8 @@ def seed_welcome():
     settings = (
         ("plasma-welcomerc", b"[General]\nLastSeenVersion=6.8.0\nShowUpdatePage=false\nLiveEnvironment=false\n"),
         ("kscreenlockerrc", b"[Daemon]\nAutolock=true\nTimeout=25\n"),
+        # Offline disposable account only: decline first-use wallet creation.
+        ("kwalletrc", b"[Wallet]\nEnabled=false\n"),
     )
     for name, data in settings:
         target = directory / name
@@ -146,7 +223,7 @@ emit("FIXTURE_READY")
 '''
 # Observe from the test account, not from a shell pretending to be a login.
 PROBES = ("USER_SESSION", "LOCAL_SEAT", "PLM_SERVICE", "RUNTIME", "WAYLAND_SOCKET",
-          "SESSION_BUS", "KWIN", "SHELL", "KWIN_OUTPUT", "SHELL_LAYOUT", "WELCOME_ABSENT", "REPEATED_SESSION")
+          "SESSION_BUS", "KWIN", "SHELL", "KWIN_OUTPUT", "SHELL_LAYOUT", "DUSK_PANELS", "DUSK_WALLPAPER", "WELCOME_ABSENT", "REPEATED_SESSION")
 SEAT_MISMATCHES = ("USER", "NAME", "TYPE", "CLASS", "SEAT", "ACTIVE", "REMOTE", "STATE",
                    "LOCKEDHINT", "LOCKED", "MISSING", "UNKNOWN")
 UNIT_STATES = ("ACTIVE", "INACTIVE", "FAILED", "MISSING", "MASKED", "PENDING", "UNKNOWN")
@@ -247,6 +324,49 @@ LAYOUT_QUERY = (
 def shell_layout():
     return bus("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell",
                "evaluateScript", "s", LAYOUT_QUERY) == 's "READY"'
+# Plasma 6.8 scripting wrappers expose the live panel widgets. Select a
+# wallpaper config group on the ephemeral wrapper only; never write settings.
+DUSK_PANELS_QUERY = """
+(function () {
+    var ps = panels(), bar = false, dock = false;
+    if (screenCount !== 1 || ps.length !== 2) return print("WAIT");
+    for (var i = 0; i < ps.length; i++) {
+        var p = ps[i], ids = p.widgetIds, types = [];
+        if (p.screen !== 0) return print("WAIT");
+        for (var j = 0; j < ids.length; j++) {
+            var item = p.widgetById(ids[j]);
+            if (!item || !item.type) return print("WAIT");
+            types.push(item.type);
+        }
+        var prefix = "org.kde.plasma.";
+        if (p.location === "top" && types.sort().join(",") ===
+            ["digitalclock","kickoff","panelspacer","panelspacer","systemtray"]
+            .map(function (name) { return prefix + name; }).join(",")) bar = true;
+        if (p.location === "bottom" && types.length === 1 &&
+            types[0] === prefix + "icontasks") dock = true;
+    }
+    print(bar && dock ? "READY" : "WAIT");
+})();
+"""
+DUSK_WALLPAPER_QUERY = """
+(function () {
+    var ds = desktops(), found = false;
+    for (var i = 0; i < ds.length; i++) {
+        var d = ds[i];
+        if (d.screen !== 0) continue;
+        if (d.wallpaperPlugin !== "org.kde.image") return print("WAIT");
+        d.currentConfigGroup = ["Wallpaper", "org.kde.image", "General"];
+        var image = d.readConfig("Image", "");
+        if (image !== "file:///usr/share/ai-linux-os/dusk/Dusk.png" &&
+            image !== "/usr/share/ai-linux-os/dusk/Dusk.png") return print("WAIT");
+        found = true;
+    }
+    print(screenCount === 1 && found ? "READY" : "WAIT");
+})();
+"""
+def dusk_query(script):
+    return bus("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell",
+               "evaluateScript", "s", script) == 's "READY"'
 def no_welcome():
     # Check only a fixed process name in the disposable test account.
     for entry in P("/proc").iterdir():
@@ -281,6 +401,10 @@ def ready():
         reached("KWIN_OUTPUT")
         if not shell_layout(): return None
         reached("SHELL_LAYOUT")
+        if not dusk_query(DUSK_PANELS_QUERY): return None
+        reached("DUSK_PANELS")
+        if not dusk_query(DUSK_WALLPAPER_QUERY): return None
+        reached("DUSK_WALLPAPER")
         if not no_welcome(): return None
         reached("WELCOME_ABSENT")
         return sid
@@ -433,6 +557,8 @@ def markers(raw, nonce, final=False):
                 raise Failure("NOT_READY_" + allowed[allowed.index(token[7:])])
         if i == STAGES.index("FRESH_OVERLAY") and token == "REJECT_FEDORA_CONFIG":
             raise Failure("SETUP_FEDORA_CONFIG")
+        if i == STAGES.index("FIXTURE_READY") and token == "REJECT_DUSK_LAYOUT":
+            raise Failure("SETUP_DUSK_LAYOUT")
         if i == STAGES.index("FIXTURE_READY") and token == "REJECT_WELCOME_CONFIG":
             raise Failure("SETUP_WELCOME_CONFIG")
         if i == STAGES.index("FIXTURE_READY") and token == "REJECT_CONFIG_SECTION":
