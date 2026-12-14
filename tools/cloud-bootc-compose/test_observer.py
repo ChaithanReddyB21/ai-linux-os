@@ -185,5 +185,46 @@ class Observer(unittest.TestCase):
         with self.assertRaisesRegex(p.Failure, '^NO_PLM_LOCAL_WAYLAND$'):
             p.markers(serial('DUSKDESK', raw), NONCE, True)
 
+    def test_fixed_display_states(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        src = p.OBSERVE[p.OBSERVE.index('def drm_state():'):p.OBSERVE.index('def nologin():')]
+        with TemporaryDirectory() as root:
+            ns = dict(P=lambda key: Path(root), re=re)
+            exec(compile(src, '<drm>', 'exec'), ns)
+            status = ns['drm_state']
+            self.assertEqual(status(), 'NONE')
+            port = Path(root, 'card3-Virtual-1')
+            port.mkdir()
+            self.assertEqual(status(), 'UNKNOWN')
+            (port/'status').write_text('disconnected\n')
+            self.assertEqual(status(), 'DISCONNECTED')
+            (port/'status').write_text('connected\n')
+            (port/'enabled').write_text('disabled\n')
+            self.assertEqual(status(), 'DISABLED')
+            (port/'enabled').write_text('enabled\n')
+            self.assertEqual(status(), 'ENABLED')
+            for power, result in [('On','ON'),('Off','OFF'),('Standby','OFF'),
+                                  ('Suspend','OFF'),('PRIVATE','ENABLED')]:
+                (port/'dpms').write_text(power + '\n')
+                self.assertEqual(status(), result)
+            Path(root, 'card3-Virtual-2').mkdir()
+            self.assertEqual(status(), 'MULTIPLE')
+
+    def test_display_labels_do_not_replace_proof(self):
+        for seat in ('YES','NO','UNKNOWN'):
+            for drm in ('NONE','MULTIPLE','DISCONNECTED','DISABLED','ENABLED','ON','OFF','UNKNOWN'):
+                hint = serial('DUSKDISPLAY', (seat + ':' + drm,))
+                self.assertEqual(p.blank_label(hint,NONCE),'BLANK_FRAME_SEAT_' + seat + '_DRM_' + drm)
+                with self.assertRaisesRegex(p.Failure,'^NO_BEGIN$'):
+                    p.markers(hint,NONCE,True)
+                success = serial('DUSKDESK', p.STAGES) + hint
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(p.markers(success, NONCE, True), list(p.STAGES))
+                self.assertEqual(out.getvalue(), '')
+        for bad in (b'',hint*2,serial('DUSKDISPLAY',['YES:PRIVATE']),
+                    serial('DUSKDISPLAY',['YES:ON'],'d'*32)):
+            self.assertEqual(p.blank_label(bad,NONCE), 'BLANK_FRAME')
+
 if __name__ == '__main__':
     unittest.main()

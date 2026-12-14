@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -218,6 +219,30 @@ def can_graphical():
     except (OSError, subprocess.SubprocessError, ValueError):
         return "UNKNOWN"
     return {"yes": "YES", "no": "NO"}.get(value, "UNKNOWN")
+# Read only aggregate guest display state. Never log connector identifiers, EDID,
+# modes, session data, pixel values or stderr. This is not a success condition.
+def drm_state():
+    try:
+        ports = [d for d in P("/sys/class/drm").iterdir()
+                 if re.fullmatch(r"card[0-9]+-.+", d.name)]
+        if not ports: return "NONE"
+        if len(ports) != 1: return "MULTIPLE"
+        port = ports[0]
+        status = (port / "status").read_text().strip()
+        if status == "disconnected": return "DISCONNECTED"
+        if status != "connected": return "UNKNOWN"
+        enabled = (port / "enabled").read_text().strip()
+        if enabled == "disabled": return "DISABLED"
+        if enabled != "enabled": return "UNKNOWN"
+        try:
+            power = (port / "dpms").read_text().strip().lower()
+        except (OSError, ValueError):
+            return "ENABLED"
+        if power == "on": return "ON"
+        if power in ("off", "standby", "suspend"): return "OFF"
+        return "ENABLED"
+    except (OSError, ValueError):
+        return "UNKNOWN"
 def nologin():
     state = "NO"
     for path in ("/run/nologin", "/etc/nologin"):
@@ -252,9 +277,14 @@ emit("PLM_LOCAL_WAYLAND")
 emit("KWIN_SHELL_ALIVE")
 check(secure(), "STILL_ENFORCING")
 emit("FRAME_READY")
-# Give the host a bounded window to request one QMP screen capture.
-time.sleep(35)
-check(ready() == current and secure(), "SESSION_STABLE")
+# Plasma can answer D-Bus before the desktop reaches the display. Keep
+# verifying this same local session while the host samples the one head.
+for _ in range(5):
+    time.sleep(50)
+    if ready() != current or not secure():
+        check(False, "SESSION_STABLE")
+emit("SESSION_STABLE")
+print("DUSKDISPLAY:" + nonce + ":" + can_graphical() + ":" + drm_state(), flush=True)
 emit("DONE")
 '''
 STAGES = ("BEGIN","UEFI_OSTREE","ENFORCING","DUSK","PLM_PRESENT","FRESH_OVERLAY",
@@ -283,6 +313,7 @@ def arguments(accel, nonce):
     original = base.vm_args(accel, nonce, 1)
     # Reuse the accepted firmware, hardware, and strict single-overlay profile.
     args = original[:original.index("-smbios")]
+    args[args.index("virtio-vga")] = "virtio-vga,id=dusk-screen"
     args += base.credential("systemd.extra-unit.dusk-fixture.service", make_unit(nonce, True))
     args += base.credential("systemd.extra-unit.dusk-observe.service", make_unit(nonce, False))
     args += base.credential("systemd.unit-dropin.multi-user.target",
@@ -294,7 +325,7 @@ def markers(raw, nonce, final=False):
     need(len(raw) < 65536, "SERIAL_VOLUME")
     prefix = "DUSKDESK:" + nonce + ":"
     diag = "DUSKPROBE:" + nonce + ":"
-    lines = raw.decode("ascii","replace").splitlines()
+    lines = [s.removesuffix("\r") for s in raw.decode("ascii","replace").split("\n")]
     probes = [s[len(diag):] for s in lines if s.startswith(diag)]
     need(tuple(probes) == PROBES[:len(probes)], "INVALID_PROBES")
     tokens = [s[len(prefix):] for s in lines if s.startswith(prefix)]
@@ -314,6 +345,20 @@ def markers(raw, nonce, final=False):
     return tokens
 
 
+def blank_label(raw, nonce):
+    # Only use this for an otherwise valid, still blank frame. Preserve the
+    # generic failure for missing, malformed, repeated or foreign evidence.
+    prefix = "DUSKDISPLAY:" + nonce + ":"
+    rows = [line[len(prefix):] for line in raw.decode("ascii", "replace").splitlines()
+            if line.startswith(prefix)]
+    if len(rows) == 1:
+        for seat in ("YES", "NO", "UNKNOWN"):
+            for drm in ("NONE", "MULTIPLE", "DISCONNECTED", "DISABLED", "ENABLED", "ON", "OFF", "UNKNOWN"):
+                if rows[0] == seat + ":" + drm:
+                    return "BLANK_FRAME_SEAT_" + seat + "_DRM_" + drm
+    return "BLANK_FRAME"
+
+
 def frame_check(buf):
     header = re.match(rb"P6\n([1-9]\d{1,4}) ([1-9]\d{1,4})\n255\n", buf)
     need(header, "FRAME_FORMAT")
@@ -326,6 +371,72 @@ def frame_check(buf):
     return w, h, hashlib.sha256(buf).hexdigest()
 
 
+# The guest remains logged in for at least 250s after FRAME_READY. Recheck
+# the same seat, live KWin/shell and enforcing mode around this whole window.
+OFFSETS = (0, 60, 130, 215)
+SHOTS = tuple(f"screendump-{i}" for i in range(1, len(OFFSETS)+1))
+REPLIES = ("qmp_capabilities", "cont") + SHOTS
+
+
+def monitor_bytes(path):
+    with path.open("rb") as stream:
+        data = stream.read(1024 * 1024)
+    need(len(data) < 1024 * 1024, "QMP failure")
+    return data
+
+
+def acknowledgments(data, sent, final=False):
+    # Poll only complete records. Never accept a duplicate, a response for a
+    # future command, a nonempty return or an acknowledgment after shutdown.
+    if not final:
+        data = data[:data.rfind(b"\n")+1]
+    count = 0
+    ended = False
+    for line in data.splitlines():
+        if not line.strip():
+            continue
+        msg = json.loads(line)
+        need(type(msg) is dict and "error" not in msg, "QMP failure")
+        if "id" in msg or "return" in msg:
+            need(not ended and count < 2 + sent and
+                 msg == {"id": REPLIES[count], "return": {}}, "NO_SCREEN_ACK")
+            count += 1
+        elif msg.get("event") == "SHUTDOWN":
+            ended = True
+    if final:
+        need(sent == len(SHOTS) and count == len(REPLIES), "NO_SCREEN_ACK")
+    return count
+
+
+def pick_frame(work):
+    # Inspect every candidate; only blankness is retryable. Prefer the latest
+    # nonblank capture, not the first splash. Never print paths, samples or
+    # unselected hashes. TemporaryDirectory removes all four private files.
+    chosen = None
+    for i in range(1, len(SHOTS)+1):
+        path = work / f"desktop-{i}.ppm"
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            raise Failure("FRAME_MISSING") from None
+        with os.fdopen(fd, "rb") as source:
+            st = os.fstat(fd)
+            need(stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o600 and
+                 st.st_uid == os.geteuid() and st.st_nlink == 1 and
+                 st.st_size < 32*1024*1024, "FRAME_MISSING")
+            frame = source.read(st.st_size + 1)
+            need(len(frame) == st.st_size, "FRAME_SIZE")
+        try:
+            frame_check(frame)
+        except Failure as error:
+            if str(error) != "BLANK_FRAME":
+                raise
+        else:
+            chosen = frame
+    need(chosen is not None, "BLANK_FRAME")
+    return chosen
+
+
 def run_guest(work, nonce):
     accel = "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
     args = arguments(accel, nonce)
@@ -334,8 +445,8 @@ def run_guest(work, nonce):
     diag, qmp = work / "errors", work / "monitor"
     with qmp.open("wb") as out, diag.open("wb") as err:
         proc = subprocess.Popen(args, cwd=work, stdin=subprocess.PIPE, stdout=out, stderr=err)
-        def command(which, args=None):
-            data = {"execute":which, "id":which}
+        def command(which, args=None, reply_id=None):
+            data = {"execute":which, "id":reply_id or which}
             if args: data["arguments"] = args
             proc.stdin.write(json.dumps(data).encode() + b"\n")
             proc.stdin.flush()
@@ -343,13 +454,35 @@ def run_guest(work, nonce):
             command("qmp_capabilities")
             command("cont")
             until = time.monotonic() + 1600
-            captured = False
+            sent = 0
+            start = last = None
+            witnessed = False
             while proc.poll() is None:
                 need(time.monotonic() < until, "GUEST_TIMEOUT")
-                need(serial.stat().st_size < 65536, "SERIAL_VOLUME")
-                if not captured and ("DUSKDESK:" + nonce + ":FRAME_READY").encode() in serial.read_bytes():
-                    command("screendump", {"filename":"desktop.ppm"})
-                    captured = True
+                # Read ACKs first, then the complete serial lines. Require the
+                # last ACK while the guest is still inside the stable window.
+                count = acknowledgments(monitor_bytes(qmp), sent)
+                with serial.open("rb") as stream:
+                    raw = stream.read(65536)
+                need(len(raw) < 65536, "SERIAL_VOLUME")
+                complete = raw[:raw.rfind(b"\n")+1]
+                if ("DUSKDESK:" + nonce + ":FRAME_READY").encode() in complete:
+                    stages = markers(complete, nonce)
+                    if stages and stages[-1] == "FRAME_READY":
+                        now = time.monotonic()
+                        if start is None:
+                            start = now
+                        if count == len(REPLIES):
+                            witnessed = True
+                        elif (sent < len(SHOTS) and count == sent + 2 and
+                              OFFSETS[sent] <= now - start < 250 and
+                              (last is None or now - last >= 40)):
+                            name = f"desktop-{sent+1}.ppm"
+                            need(not os.path.lexists(work / name), "FRAME_MISSING")
+                            command("screendump", {"filename":name, "device":"dusk-screen",
+                                                   "head":0}, SHOTS[sent])
+                            sent += 1
+                            last = now
                 try:
                     proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
@@ -362,15 +495,14 @@ def run_guest(work, nonce):
                     proc.kill()
                     proc.wait()
             proc.stdin.close()
-    base.validate_shutdown(qmp.read_bytes(), proc.returncode, diag.read_bytes())
+    log = monitor_bytes(qmp)
+    acknowledgments(log, sent)
+    base.validate_shutdown(log, proc.returncode, diag.read_bytes())
     print("PASS GUEST_POWEROFF NO_QMP_STORAGE_FAULTS", flush=True)
     markers(serial.read_bytes(), nonce, True)
-    events = [json.loads(line) for line in qmp.read_bytes().splitlines() if line.strip()]
-    need(captured and sum(item.get("id") == "screendump" and "return" in item for item in events)==1,
-         "NO_SCREEN_ACK")
-    frame = work / "desktop.ppm"
-    need(frame.is_file() and frame.stat().st_size < 32*1024*1024, "FRAME_MISSING")
-    return frame.read_bytes()
+    acknowledgments(log, sent, final=True)
+    need(witnessed, "NO_SCREEN_ACK")
+    return pick_frame(work)
 
 
 def verify(disk, output=None):
@@ -390,13 +522,20 @@ def verify(disk, output=None):
         shutil.copyfile(base.OVMF / "OVMF_VARS_4M.fd", work / "vars.fd")
         overlay = work / "overlay.qcow2"
         base.image("create","-f","qcow2","-F","qcow2","-b",disk,overlay)
+        nonce = secrets.token_hex(16)
         try:
-            frame = run_guest(work, secrets.token_hex(16))
+            frame = run_guest(work, nonce)
+            w,h,checksum = frame_check(frame)
+        except Failure as exc:
+            if str(exc) == "BLANK_FRAME":
+                raw = (work / "serial").read_bytes()
+                need(len(raw) < 65536, "SERIAL_VOLUME")
+                raise Failure(blank_label(raw, nonce)) from None
+            raise
         finally:
             base.image("check","-f","qcow2",overlay)
             need(base.digest(disk)==digest, "BASE_CHANGED")
             print("PASS OVERLAY_CHECK BASE_UNCHANGED",flush=True)
-    w,h,checksum = frame_check(frame)
     if output:
         with output.open("xb") as f:
             f.write(frame)
