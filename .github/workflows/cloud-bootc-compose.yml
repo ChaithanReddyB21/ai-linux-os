@@ -18,7 +18,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - name: Build a temporary Dusk disk and test two offline boots
+      - name: Check hosted runner, loop support, space and QEMU
+        id: preflight
         env:
           HOSTING: ${{ runner.environment }}
           GIT_TERMINAL_PROMPT: '0'
@@ -55,7 +56,20 @@ jobs:
             --no-install-recommends qemu-utils qemu-system-x86 ovmf
           command -v qemu-img qemu-system-x86_64
           echo 'PASS QEMU_TOOLS' >&3
-
+      - name: Verify Dusk source and pinned boot verifier
+        id: source
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
           gate=PINNED_SOURCE
           work=$(mktemp -d "$RUNNER_TEMP/dusk.XXXXXXXX")
           cd "$work"
@@ -80,7 +94,49 @@ jobs:
           echo '656235b30fa06a622f5b7676fb1bae416bf25f2e728ec80432578bc48c987c76  ../boot.py' | sha256sum --check --status
           [[ -r /usr/share/OVMF/OVMF_CODE_4M.fd && -r /usr/share/OVMF/OVMF_VARS_4M.fd ]]
           echo 'PASS PINNED_BOOT_CHECK' >&3
-
+          gate=PLASMA_CHECK_SOURCE
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/plasma.py" > "$work/plasma.py"
+          echo 'a4161010fe5cdf7586b710ccd7d4baed23c87dfee3960caebd1abfa757252c63  ../plasma.py' | sha256sum --check --status
+          echo 'PASS PINNED_PLASMA_CHECK' >&3
+          stage=$(basename "$work")
+          [[ "$stage" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          printf 'stage=%s\n' "$stage" >> "$GITHUB_OUTPUT"
+      - name: Build and lint the Dusk container
+        id: payload
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          source_sha=8402d1ae1f0ea0ddd40c282299a609737cc2c3be
+          cd "$work/src"
+          [[ "$(git rev-parse HEAD)" == "$source_sha" ]]
+          changes=$(git status --porcelain --untracked-files=all)
+          [[ -z "$changes" ]]
+          test -x /usr/bin/podman
+          pod=(sudo -n /usr/bin/podman)
+          store=/var/lib/containers/storage
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphRoot}}')" == "$store" ]]
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphDriverName}}')" == overlay ]]
+          space() {
+            local kib
+            kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
+            [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
+          }
+          tag=localhost/ai-linux-os:dev-121b2bc29264ef4a
           gate=SOURCE_OCI_AND_LINT
           timeout -k 10s 800s python3 -I -B os/build.py image
           inspect_id() {
@@ -90,6 +146,50 @@ jobs:
           }
           iid=$(inspect_id "$tag")
           echo 'PASS SOURCE_OCI_AND_LINT' >&3
+          [[ "$iid" =~ ^[a-f0-9]{64}$ ]]
+          printf 'image=%s\n' "$iid" >> "$GITHUB_OUTPUT"
+      - name: Validate network-free disk plan and labels
+        id: plan
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_IMAGE: ${{ steps.payload.outputs.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          [[ "$DUSK_IMAGE" =~ ^[a-f0-9]{64}$ ]]
+          iid="$DUSK_IMAGE"
+          [[ -f "$work/validate.py" && ! -L "$work/validate.py" && -O "$work/validate.py" ]]
+          echo "ca1f177bb58dd672ed6b5d17a08b1c1a7885abaab5d70299dd180357ed041201  $work/validate.py" | sha256sum --check --status
+          test -x /usr/bin/podman
+          pod=(sudo -n /usr/bin/podman)
+          store=/var/lib/containers/storage
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphRoot}}')" == "$store" ]]
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphDriverName}}')" == overlay ]]
+          space() {
+            local kib
+            kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
+            [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
+          }
+          tag=localhost/ai-linux-os:dev-121b2bc29264ef4a
+          inspect_id() {
+            "${pod[@]}" image inspect "$1" | jq -er \
+              '.[0] | select(.Architecture == "amd64" and .Os == "linux") |
+               (.Id // .ID) | sub("^sha256:";"") | select(test("^[a-f0-9]{64}$"))'
+          }
+          [[ $(inspect_id "$tag") == "$iid" ]]
           gate=STORAGE_BEFORE_BUILDER
           space 38912
           gate=PINNED_BUILDER
@@ -112,6 +212,48 @@ jobs:
           gate=PLAN_VALIDATION
           timeout 10 python3 -I -B "$work/validate.py" "$work/plan.json" "sha256:$iid"
           echo 'PASS PLAN_BEFORE_COMPOSE' >&3
+      - name: Compose the temporary QCOW2
+        id: compose_disk
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_IMAGE: ${{ steps.payload.outputs.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          [[ "$DUSK_IMAGE" =~ ^[a-f0-9]{64}$ ]]
+          iid="$DUSK_IMAGE"
+          test -x /usr/bin/podman
+          pod=(sudo -n /usr/bin/podman)
+          store=/var/lib/containers/storage
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphRoot}}')" == "$store" ]]
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphDriverName}}')" == overlay ]]
+          space() {
+            local kib
+            kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
+            [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
+          }
+          tag=localhost/ai-linux-os:dev-121b2bc29264ef4a
+          inspect_id() {
+            "${pod[@]}" image inspect "$1" | jq -er \
+              '.[0] | select(.Architecture == "amd64" and .Os == "linux") |
+               (.Id // .ID) | sub("^sha256:";"") | select(test("^[a-f0-9]{64}$"))'
+          }
+          builder=ghcr.io/osbuild/image-builder-cli@sha256:0558649b56b569b147e65cc5f834915c8a60c27136f92963dc96bc02a23ad89b
+          [[ $(inspect_id "$builder") == b7f3b0055eb12409dc37f99ea55762411a02aa5a166cf718a4352c3d0b05ec44 ]]
+          [[ $(inspect_id "$tag") == "$iid" ]]
           gate=STORAGE_BEFORE_BUILD
           space 32768
           mkdir -m 700 "$work/out" "$work/cache"
@@ -153,6 +295,31 @@ jobs:
           echo 'PASS IMAGE_BUILDER_COMPOSE' >&3
           gate=POST_BUILD_SOURCE_ID
           [[ $(inspect_id "$tag") == "$iid" ]]
+      - name: Verify export, manifest, standalone disk and SHA-256
+        id: integrity
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_IMAGE: ${{ steps.payload.outputs.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          [[ "$DUSK_IMAGE" =~ ^[a-f0-9]{64}$ ]]
+          iid="$DUSK_IMAGE"
+          [[ -f "$work/validate.py" && ! -L "$work/validate.py" && -O "$work/validate.py" ]]
+          echo "ca1f177bb58dd672ed6b5d17a08b1c1a7885abaab5d70299dd180357ed041201  $work/validate.py" | sha256sum --check --status
           gate=EXPORTED_FILE_SELECTION
           # Review exactly one pair of regular, independent, non-linked outputs.
           sudo -n python3 -I -B - "$work/out" "$(id -u)" >&3 <<'PY'
@@ -210,6 +377,34 @@ jobs:
           hash=$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)
           [[ "$hash" =~ ^[a-f0-9]{64}$ ]]
           echo "PASS DISK_SHA256 $hash" >&3
+          printf 'disk=%s\n' "$hash" >> "$GITHUB_OUTPUT"
+      - name: Test two cold UEFI boots, enforcing SELinux and persistence
+        id: installed
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_DISK: ${{ steps.integrity.outputs.disk }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          disk="$work/out/dusk/dusk.qcow2"
+          [[ "$DUSK_DISK" =~ ^[a-f0-9]{64}$ ]]
+          [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          [[ -f "$work/boot.py" && ! -L "$work/boot.py" && -O "$work/boot.py" ]]
+          echo "656235b30fa06a622f5b7676fb1bae416bf25f2e728ec80432578bc48c987c76  $work/boot.py" | sha256sum --check --status
           gate=BOOT_FREE_SPACE
           [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
           gate=TWO_COLD_BOOTS
@@ -218,4 +413,66 @@ jobs:
           mkdir -m 700 "$work/boot-home"
           timeout -k 30s 1800s env -i PATH=/usr/bin:/bin HOME="$work/boot-home" \
             /usr/bin/python3 -I -B "$work/boot.py" "$disk" >&3 2>&1
+      - name: Check an offline Plasma kiosk login and framebuffer
+        id: plasma
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_DISK: ${{ steps.integrity.outputs.disk }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          disk="$work/out/dusk/dusk.qcow2"
+          [[ "$DUSK_DISK" =~ ^[a-f0-9]{64}$ ]]
+          [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          [[ -f "$work/boot.py" && ! -L "$work/boot.py" && -O "$work/boot.py" ]]
+          echo "656235b30fa06a622f5b7676fb1bae416bf25f2e728ec80432578bc48c987c76  $work/boot.py" | sha256sum --check --status
+          gate=PLASMA_VERIFIER
+          [[ -f "$work/plasma.py" && ! -L "$work/plasma.py" && -O "$work/plasma.py" ]]
+          echo "a4161010fe5cdf7586b710ccd7d4baed23c87dfee3960caebd1abfa757252c63  $work/plasma.py" | sha256sum --check --status
+          [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
+          mkdir -m 700 "$work/plasma-home"
+          gate=PLASMA_KIOSK
+          # New offline overlay and fresh firmware variables. Only fixed status lines or
+          # a frame checksum reach Actions; a failed test cannot publish a raw log.
+          if ! timeout -k 30s 1900s env -i PATH=/usr/bin:/bin HOME="$work/plasma-home" \
+            /usr/bin/python3 -I -B "$work/plasma.py" "$disk" > "$work/plasma.out" 2> "$work/plasma.err"; then
+            LC_ALL=C grep -I -E -m1 -x 'FAIL (NO_(BEGIN|UEFI_OSTREE|ENFORCING|DUSK|PLM_PRESENT|FRESH_OVERLAY|NEW_LOCKED_USER|FIXTURE_READY|OBSERVER_NONADMIN|PLM_LOCAL_WAYLAND|KWIN_SHELL_ALIVE|STILL_ENFORCING|FRAME_READY|SESSION_STABLE|DONE|SCREEN_ACK)|FRAME_FORMAT|FRAME_SIZE|BLANK_FRAME|FRAME_MISSING|GUEST_TIMEOUT|NONSTANDALONE|BASE_CHANGED|QMP failure|no guest-initiated poweroff)' "$work/plasma.err" >&3 || :
+            echo 'BLOCKED PLASMA_KIOSK' >&3
+            exit 1
+          fi
+          gate=PLASMA_PROOF
+          [[ ! -s "$work/plasma.err" ]]
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          python3 -I -B - "$work/plasma.out" >&3 <<'PY'
+          from pathlib import Path
+          import re, sys
+          with Path(sys.argv[1]).open("rb") as f:
+              raw = f.read(4097)
+          fixed = [b"PASS GUEST_POWEROFF NO_QMP_STORAGE_FAULTS",
+                   b"PASS OVERLAY_CHECK BASE_UNCHANGED",
+                   b"PASS PLM_KIOSK_WAYLAND KWIN_SHELL ENFORCING SESSION_STABLE"]
+          if len(raw) > 4096 or raw.count(b"\n") != 4 or not raw.endswith(b"\n"):
+              sys.exit(1)
+          lines = raw[:-1].split(b"\n")
+          if lines[:3] != fixed:
+              sys.exit(1)
+          match = re.fullmatch(rb"PASS QMP_FRAME ([1-9]\d{2,3})x([1-9]\d{2,3}) SHA256 [0-9a-f]{64}", lines[3])
+          if not match or not (800 <= int(match[1]) <= 4096 and 540 <= int(match[2]) <= 2560):
+              sys.exit(1)
+          sys.stdout.buffer.write(raw)
+          PY
           echo 'PASS EPHEMERAL_ONLY_NO_UPLOAD' >&3

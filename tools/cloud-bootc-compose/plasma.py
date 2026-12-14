@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Dusk installed desktop integration test. Only run on the project's fresh CI disk.
+
+Uses the installed Plasma Login Manager's test-account autologin path on a new
+disposable overlay. Not an interactive password test or a wallpaper/layout test.
+A successful run captures a real framebuffer; only its digest is printed.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import types
+
+# Refuse to change the shared v3 host/guest trust contract accidentally.
+PIN = "656235b30fa06a622f5b7676fb1bae416bf25f2e728ec80432578bc48c987c76"
+source = Path(__file__).with_name("boot.py").read_bytes()
+if hashlib.sha256(source).hexdigest() != PIN:
+    sys.exit("FAIL PINNED_BOOT_HELPER")
+base = types.ModuleType("boot")
+exec(compile(source, "boot.py", "exec"), base.__dict__)
+need = base.need
+Failure = base.Failure
+ACCOUNT = "duskkiosk"
+# These two programs live in the test harness; neither is installed in the OS.
+# Setup is fixed and is the only part needing administration *inside the VM*.
+COMMON = r'''
+import os, pathlib, subprocess, sys, stat, time, grp, pwd, re, hashlib, platform
+P = pathlib.Path
+user = "duskkiosk"
+nonce = "HOST_NONCE"
+def emit(s):
+    print("DUSKDESK:" + nonce + ":" + s, flush=True)
+def check(ok, stage):
+    if not ok:
+        emit("REJECT_" + stage)
+        sys.exit(1)
+    emit(stage)
+def read(*cmd):
+    return subprocess.check_output(cmd, text=True, timeout=20, stderr=subprocess.DEVNULL).strip()
+def secure():
+    return (P("/sys/fs/selinux/enforce").read_text().strip() == "1" and
+            read("/usr/sbin/getenforce") == "Enforcing")
+print("",flush=True)
+'''
+SETUP = COMMON + r'''
+emit("BEGIN")
+check(P("/sys/firmware/efi").is_dir() and platform.freedesktop_os_release()["ID"] == "fedora"
+      and P("/run/ostree-booted").exists(), "UEFI_OSTREE")
+check(secure(), "ENFORCING")
+info = P("/usr/lib/ai-linux-os/BUILD-INFO.json")
+check(info.is_file() and hashlib.sha256(info.read_bytes()).hexdigest().startswith("121b2bc29264ef4a")
+      and P("/usr/bin/ai-linux-os").is_file(), "DUSK")
+check(P("/usr/bin/plasmalogin").is_file() and
+      P("/usr/share/wayland-sessions/plasma.desktop").is_file(), "PLM_PRESENT")
+# Never use an existing user, existing home or existing drop-in.
+cfgdir = P("/etc/plasmalogin.conf.d")
+cfg = cfgdir / "99-dusk-kiosk-test.conf"
+check(not any(p.pw_name == user for p in pwd.getpwall())
+      and not any(g.gr_name == user for g in grp.getgrall())
+      and not os.path.lexists("/var/home/" + user)
+      and not os.path.lexists("/home/" + user)
+      and not os.path.lexists(cfg) and not cfgdir.is_symlink(), "FRESH_OVERLAY")
+# useradd defaults to a locked password. Refuse an unexpected unlocked account.
+read("/usr/sbin/useradd", "--no-log-init", "--create-home", "--user-group", "--shell", "/bin/bash", user)
+u = pwd.getpwnam(user)
+check(1000 <= u.pw_uid < 60000 and read("/usr/bin/passwd", "-S", user).split()[1] in ("L","LK")
+      and set(os.getgrouplist(user, u.pw_gid)) == {u.pw_gid} and
+      grp.getgrgid(u.pw_gid).gr_name == user, "NEW_LOCKED_USER")
+cfgdir.mkdir(mode=0o755, exist_ok=True)
+with cfg.open("x") as f:
+    f.write("[Autologin]\nUser=duskkiosk\nSession=plasma.desktop\nRelogin=false\n")
+read("/usr/sbin/restorecon", "-R", str(cfgdir))
+emit("FIXTURE_READY")
+'''
+# Observe from the test account, not from a shell pretending to be a login.
+OBSERVE = COMMON + r'''
+u = pwd.getpwnam(user)
+check(u.pw_uid == os.geteuid() and os.geteuid() >= 1000 and
+      not any(int(l.split()[1],16) for l in P("/proc/self/status").read_text().splitlines()
+              if l.startswith("CapEff:")), "OBSERVER_NONADMIN")
+runtime = P("/run/user") / str(u.pw_uid)
+os.environ["XDG_RUNTIME_DIR"] = str(runtime)
+os.environ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + str(runtime / "bus")
+def seat():
+    for row in read("/usr/bin/loginctl", "list-sessions", "--no-legend", "--no-pager").splitlines():
+        fields = row.split()
+        if len(fields) < 3 or fields[1:3] != [str(u.pw_uid),user] or not re.fullmatch(r"[a-zA-Z0-9]+", fields[0]):
+            continue
+        data = read("/usr/bin/loginctl","show-session",fields[0],"--no-pager")
+        vals = dict(line.split("=",1) for line in data.splitlines() if "=" in line)
+        if (all(vals.get(k)==v for k,v in {
+          "User":str(u.pw_uid),"Name":user,"Type":"wayland","Class":"user",
+          "Seat":"seat0","Active":"yes","Remote":"no","State":"active",
+          "LockedHint":"no"}.items()) and vals.get("Service")=="plasmalogin-autologin"):
+            return fields[0]
+def wayland():
+    return any(re.fullmatch(r"wayland-\d+", p.name) and p.is_socket() and
+               p.stat().st_uid == u.pw_uid for p in runtime.glob("wayland-*"))
+def bus(*args):
+    return read("/usr/bin/busctl","--user","--timeout=12s","--no-pager","call",*args)
+def live(name, path, exe):
+    addr = ["org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus"]
+    pid = bus(*addr, "GetConnectionUnixProcessID", "s", name)
+    if not re.fullmatch(r"u [1-9][0-9]*", pid): return False
+    proc = P("/proc") / pid[2:]
+    if proc.stat().st_uid != u.pw_uid or (proc/"comm").read_text().strip() != exe: return False
+    bus(name, path, "org.freedesktop.DBus.Peer", "Ping")
+    return bus(*addr, "GetConnectionUnixProcessID", "s", name) == pid
+def ready():
+    try:
+        sid = seat()
+        return sid if (sid and wayland() and live("org.kde.KWin","/KWin","kwin_wayland")
+            and live("org.kde.plasmashell","/PlasmaShell","plasmashell")) else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+expiry = time.monotonic()+950
+previous = None
+while time.monotonic()<expiry:
+    current = ready()
+    if current and current == previous: break
+    previous = current
+    time.sleep(8 if current else 5)
+else:
+    emit("REJECT_SESSION")
+    sys.exit(1)
+emit("PLM_LOCAL_WAYLAND")
+emit("KWIN_SHELL_ALIVE")
+check(secure(), "STILL_ENFORCING")
+emit("FRAME_READY")
+# Give the host a bounded window to request one QMP screen capture.
+time.sleep(35)
+check(ready() == current and secure(), "SESSION_STABLE")
+emit("DONE")
+'''
+STAGES = ("BEGIN","UEFI_OSTREE","ENFORCING","DUSK","PLM_PRESENT","FRESH_OVERLAY",
+          "NEW_LOCKED_USER","FIXTURE_READY","OBSERVER_NONADMIN","PLM_LOCAL_WAYLAND",
+          "KWIN_SHELL_ALIVE","STILL_ENFORCING","FRAME_READY","SESSION_STABLE","DONE")
+
+
+def make_unit(nonce, setup):
+    need(re.fullmatch("[0-9a-f]{32}", nonce), "NONCE")
+    program = (SETUP if setup else OBSERVE).replace("HOST_NONCE", nonce)
+    ordering = ("Before=display-manager.service plasmalogin.service\nAfter=local-fs.target\n"
+                if setup else "After=dusk-fixture.service\nRequires=dusk-fixture.service\nSuccessAction=poweroff\n")
+    service = ("Type=oneshot\nRemainAfterExit=yes\nTimeoutStartSec=180\n"
+               if setup else "Type=exec\nUser=duskkiosk\nCapabilityBoundingSet=\nProtectSystem=strict\nProtectHome=yes\n")
+    return ("[Unit]\nDescription=Disposable Dusk desktop integration test\n"
+            "ConditionPathExists=!/etc/initrd-release\nConditionVirtualization=vm\n"
+            + ordering + "FailureAction=poweroff\n[Service]\n" + service +
+            "PrivateNetwork=yes\nNoNewPrivileges=yes\nStandardInput=data\nStandardInputData=" +
+            base64.b64encode(program.encode()).decode() +
+            "\nStandardOutput=tty\nTTYPath=/dev/ttyS1\nStandardError=journal\n"
+            "ExecStart=/usr/bin/python3 -I -B -\n")
+
+
+def arguments(accel, nonce):
+    original = base.vm_args(accel, nonce, 1)
+    # Reuse the accepted firmware, hardware, and strict single-overlay profile.
+    args = original[:original.index("-smbios")]
+    args += base.credential("systemd.extra-unit.dusk-fixture.service", make_unit(nonce, True))
+    args += base.credential("systemd.extra-unit.dusk-observe.service", make_unit(nonce, False))
+    args += base.credential("systemd.unit-dropin.multi-user.target",
+                            "[Unit]\nWants=dusk-fixture.service dusk-observe.service\n")
+    return args
+
+
+def markers(raw, nonce, final=False):
+    need(len(raw) < 65536, "SERIAL_VOLUME")
+    prefix = "DUSKDESK:" + nonce + ":"
+    tokens = [s[len(prefix):] for s in raw.decode("ascii","replace").splitlines() if s.startswith(prefix)]
+    for i, token in enumerate(tokens):
+        need(i < len(STAGES), "EXTRA_MARKER")
+        need(token == STAGES[i], "NO_" + STAGES[i])
+    if final and len(tokens) < len(STAGES):
+        raise Failure("NO_" + STAGES[len(tokens)])
+    return tokens
+
+
+def frame_check(buf):
+    header = re.match(rb"P6\n([1-9]\d{1,4}) ([1-9]\d{1,4})\n255\n", buf)
+    need(header, "FRAME_FORMAT")
+    w, h = [int(n) for n in header.groups()]
+    pixels = buf[header.end():]
+    need(800 <= w <= 4096 and 540 <= h <= 2560 and len(pixels) == w*h*3, "FRAME_SIZE")
+    # Reject blank output, not a substitute for a human visual review.
+    sample = [pixels[idx:idx+3] for idx in range(0, len(pixels), 3*53)]
+    need(len(set(sample)) >= 64, "BLANK_FRAME")
+    return w, h, hashlib.sha256(buf).hexdigest()
+
+
+def run_guest(work, nonce):
+    accel = "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
+    args = arguments(accel, nonce)
+    serial = work / "serial"
+    serial.write_bytes(b"")
+    diag, qmp = work / "errors", work / "monitor"
+    with qmp.open("wb") as out, diag.open("wb") as err:
+        proc = subprocess.Popen(args, cwd=work, stdin=subprocess.PIPE, stdout=out, stderr=err)
+        def command(which, args=None):
+            data = {"execute":which, "id":which}
+            if args: data["arguments"] = args
+            proc.stdin.write(json.dumps(data).encode() + b"\n")
+            proc.stdin.flush()
+        try:
+            command("qmp_capabilities")
+            command("cont")
+            until = time.monotonic() + 1600
+            captured = False
+            while proc.poll() is None:
+                need(time.monotonic() < until, "GUEST_TIMEOUT")
+                need(serial.stat().st_size < 65536, "SERIAL_VOLUME")
+                if not captured and ("DUSKDESK:" + nonce + ":FRAME_READY").encode() in serial.read_bytes():
+                    command("screendump", {"filename":"desktop.ppm"})
+                    captured = True
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try: proc.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            proc.stdin.close()
+    base.validate_shutdown(qmp.read_bytes(), proc.returncode, diag.read_bytes())
+    print("PASS GUEST_POWEROFF NO_QMP_STORAGE_FAULTS", flush=True)
+    markers(serial.read_bytes(), nonce, True)
+    events = [json.loads(line) for line in qmp.read_bytes().splitlines() if line.strip()]
+    need(captured and sum(item.get("id") == "screendump" and "return" in item for item in events)==1,
+         "NO_SCREEN_ACK")
+    frame = work / "desktop.ppm"
+    need(frame.is_file() and frame.stat().st_size < 32*1024*1024, "FRAME_MISSING")
+    return frame.read_bytes()
+
+
+def verify(disk, output=None):
+    need(os.geteuid() != 0, "NONADMIN_HOST")
+    need(not output or not os.path.lexists(output), "EXISTING_FRAME")
+    base.check_header(disk)
+    disk = disk.resolve(strict=True)
+    info = json.loads(base.image("info","-f","qcow2","--output=json",disk))
+    need(info["format"] == "qcow2" and not info.get("snapshots") and
+         "backing-filename" not in info and not info.get("encrypted") and
+         "data-file" not in info["format-specific"]["data"], "NONSTANDALONE")
+    base.image("check","-f","qcow2",disk)
+    digest = base.digest(disk)
+    with tempfile.TemporaryDirectory(prefix="dusk-desktop-",dir="/tmp") as name:
+        work = Path(name)
+        shutil.copyfile(base.OVMF / "OVMF_CODE_4M.fd", work / "code.fd")
+        shutil.copyfile(base.OVMF / "OVMF_VARS_4M.fd", work / "vars.fd")
+        overlay = work / "overlay.qcow2"
+        base.image("create","-f","qcow2","-F","qcow2","-b",disk,overlay)
+        try:
+            frame = run_guest(work, secrets.token_hex(16))
+        finally:
+            base.image("check","-f","qcow2",overlay)
+            need(base.digest(disk)==digest, "BASE_CHANGED")
+            print("PASS OVERLAY_CHECK BASE_UNCHANGED",flush=True)
+    w,h,checksum = frame_check(frame)
+    if output:
+        with output.open("xb") as f:
+            f.write(frame)
+            f.flush()
+            os.fsync(f.fileno())
+        need(base.digest(output)==checksum, "FRAME_COPY")
+    print("PASS PLM_KIOSK_WAYLAND KWIN_SHELL ENFORCING SESSION_STABLE")
+    print(f"PASS QMP_FRAME {w}x{h} SHA256 {checksum}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("disk",type=Path)
+    parser.add_argument("--frame",type=Path,help="new private .ppm file, never a public CI artifact")
+    opts = parser.parse_args()
+    os.umask(0o077)
+    try:
+        verify(opts.disk,opts.frame)
+    except Failure as e:
+        sys.exit("FAIL " + str(e))
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError) as e:
+        sys.exit("FAIL " + type(e).__name__)
