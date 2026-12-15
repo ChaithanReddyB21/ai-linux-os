@@ -73,7 +73,7 @@ jobs:
           gate=PINNED_SOURCE
           work=$(mktemp -d "$RUNNER_TEMP/dusk.XXXXXXXX")
           cd "$work"
-          source_sha=8402d1ae1f0ea0ddd40c282299a609737cc2c3be
+          source_sha=0207d9a3273c12cc0b65d556d71a8760c193c059
           plan_sha=2c29ffdfe1aa7c65e4f5b524e8aaf1c3224afae2
           git init -q src
           cd src
@@ -83,15 +83,15 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$source_sha" ]]
           git show "$plan_sha:tools/cloud-bootc-plan/validate.py" > "$work/validate.py"
           echo 'ca1f177bb58dd672ed6b5d17a08b1c1a7885abaab5d70299dd180357ed041201  ../validate.py' | sha256sum --check --status
-          base=quay.io/fedora/fedora-kinoite@sha256:447a48a902055630daa595912468d04172439470fcb0c6ecb3560c5f47a6496a
+          base=quay.io/fedora/fedora-kinoite@sha256:4938777cbcbb604f23466f214fe9c89cac9efddd2157debb25a3d6206109968c
           [[ $(tr -d '\r' < os/Containerfile | awk '$1=="FROM" {print $2}') == "$base" ]]
-          tag=localhost/ai-linux-os:dev-121b2bc29264ef4a
+          tag=localhost/ai-linux-os:dev-55aec61e1b1405d7
           [[ $(python3 -I -B os/build.py check | awk '{print $NF}') == "$tag" ]]
           echo 'PASS PINNED_DUSK_SOURCE' >&3
 
           gate=BOOT_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/boot.py" > "$work/boot.py"
-          echo 'db05d94d5368ad61644bba75f72e8d7cc75b0c04ca89e1fecd55a42b0d303bdd  ../boot.py' | sha256sum --check --status
+          echo 'b1324fe04cddb2d95360024d53dbc7b67afcb7b15dacc991241d3660bc1f9bb3  ../boot.py' | sha256sum --check --status
           [[ -r /usr/share/OVMF/OVMF_CODE_4M.fd && -r /usr/share/OVMF/OVMF_VARS_4M.fd ]]
           echo 'PASS PINNED_BOOT_CHECK' >&3
           gate=BOOT_TIMEOUT_REGRESSION
@@ -101,12 +101,12 @@ jobs:
           echo 'PASS BOOT_TIMEOUT_REGRESSION' >&3
           gate=TRIAL_MARKER_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_trial_markers.py" > "$work/test_trial_markers.py"
-          echo '98705dea0bd503440105b5494a52b3f2598e41b7ce9de0e02eb80bfc35027913  ../test_trial_markers.py' | sha256sum --check --status
+          echo '44ba3d33772365f3b90502e0832c348e7755ea16e73566d257102fe75c1efae5  ../test_trial_markers.py' | sha256sum --check --status
           timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_trial_markers.py"
           echo 'PASS TRIAL_MARKER_REGRESSION' >&3
           gate=PLASMA_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/plasma.py" > "$work/plasma.py"
-          echo '9329659c6a2b03ccc747b8a5aaebf156b042830ef19ae58c7d12894ec684c932  ../plasma.py' | sha256sum --check --status
+          echo '30ca0f7fe5e05c462e728ef39755796e071dc81807e141ec9fd7febca9166918  ../plasma.py' | sha256sum --check --status
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=PLASMA_OBSERVER_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_observer.py" > "$work/test_observer.py"
@@ -141,7 +141,7 @@ jobs:
           work="$RUNNER_TEMP/$DUSK_STAGE"
           [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
           [[ "$(realpath -e "$work")" == "$work" ]]
-          source_sha=8402d1ae1f0ea0ddd40c282299a609737cc2c3be
+          source_sha=0207d9a3273c12cc0b65d556d71a8760c193c059
           cd "$work/src"
           [[ "$(git rev-parse HEAD)" == "$source_sha" ]]
           changes=$(git status --porcelain --untracked-files=all)
@@ -156,9 +156,28 @@ jobs:
             kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
             [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
           }
-          tag=localhost/ai-linux-os:dev-121b2bc29264ef4a
+          tag=localhost/ai-linux-os:dev-55aec61e1b1405d7
+          gate=SOURCE_OCI_HOST
+          timeout -k 5s 30s env PATH=/usr/bin:/bin /usr/bin/python3 -I -B os/build.py image --dry-run 3>&-
+          echo 'PASS SOURCE_OCI_HOST' >&3
+          gate=SOURCE_OCI_STAGE
+          TMPDIR="$work" /usr/bin/python3 -I -B -c 'import os,tempfile; assert tempfile.gettempdir() == os.environ["TMPDIR"]' 3>&-
+          timeout -k 5s 60s env PATH=/usr/bin:/bin TMPDIR="$work" /usr/bin/python3 -I -B os/build.py smoke 3>&-
+          echo 'PASS SOURCE_OCI_STAGE' >&3
+          gate=SOURCE_OCI_BASE_PIN
+          base=quay.io/fedora/fedora-kinoite@sha256:4938777cbcbb604f23466f214fe9c89cac9efddd2157debb25a3d6206109968c
+          [[ $(tr -d '\r' < os/Containerfile | awk '$1=="FROM" {print $2}') == "$base" ]]
+          gate=SOURCE_OCI_BASE_PULL
+          timeout -k 10s 600s "${pod[@]}" pull --platform linux/amd64 --tls-verify=true "$base" 3>&-
+          echo 'PASS SOURCE_OCI_BASE_PULL' >&3
+          gate=SOURCE_OCI_BASE_INSPECT
+          timeout -k 5s 30s "${pod[@]}" image inspect "$base" 3>&- | \
+            jq -se --arg digest "${base#*@}" '
+              length == 1 and (.[0] | type == "array" and length == 1 and
+              (.[0] | .Os == "linux" and .Architecture == "amd64" and .Digest == $digest))' 3>&-
+          echo 'PASS SOURCE_OCI_BASE_INSPECT' >&3
           gate=SOURCE_OCI_BUILD
-          if timeout -k 10s 800s python3 -I -B os/build.py image 3>&-; then
+          if timeout -k 10s 800s env PATH=/usr/bin:/bin TMPDIR="$work" /usr/bin/python3 -I -B os/build.py image 3>&-; then
             echo 'PASS SOURCE_OCI_BUILD' >&3
           else
             rc=$?
@@ -216,7 +235,7 @@ jobs:
             kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
             [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
           }
-          tag=localhost/ai-linux-os:dev-121b2bc29264ef4a
+          tag=localhost/ai-linux-os:dev-55aec61e1b1405d7
           inspect_id() {
             "${pod[@]}" image inspect "$1" | jq -er \
               '.[0] | select(.Architecture == "amd64" and .Os == "linux") |
@@ -278,7 +297,7 @@ jobs:
             kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
             [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
           }
-          tag=localhost/ai-linux-os:dev-121b2bc29264ef4a
+          tag=localhost/ai-linux-os:dev-55aec61e1b1405d7
           inspect_id() {
             "${pod[@]}" image inspect "$1" | jq -er \
               '.[0] | select(.Architecture == "amd64" and .Os == "linux") |
@@ -437,7 +456,7 @@ jobs:
           [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
           [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
           [[ -f "$work/boot.py" && ! -L "$work/boot.py" && -O "$work/boot.py" ]]
-          echo "db05d94d5368ad61644bba75f72e8d7cc75b0c04ca89e1fecd55a42b0d303bdd  $work/boot.py" | sha256sum --check --status
+          echo "b1324fe04cddb2d95360024d53dbc7b67afcb7b15dacc991241d3660bc1f9bb3  $work/boot.py" | sha256sum --check --status
           gate=BOOT_FREE_SPACE
           [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
           gate=TWO_COLD_BOOTS
