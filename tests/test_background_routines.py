@@ -273,6 +273,7 @@ class BackgroundRoutinesTest(unittest.TestCase):
         self.assertEqual(len(self.commands), 1)
 
 
+@unittest.skipUnless(os.name == "posix", "private path fixtures need POSIX ownership")
 class FedoraDropInStatusTest(unittest.TestCase):
     # A tiny stand-in for the official payload. The product retains its exact
     # Fedora package hash; only the fixture substitutes its own known digest.
