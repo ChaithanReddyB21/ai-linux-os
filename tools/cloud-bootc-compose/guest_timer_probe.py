@@ -31,6 +31,42 @@ CONSENT = "background-routines.enabled"
 DB = "routines.sqlite3"
 TITLE = "Synthetic Dusk timer verification"
 MAX_WAIT = 155
+DIAG_PHASES = frozenset((
+    "LOGIN USER_MANAGER NETWORK PINNED_UNITS MANAGER_BIND "
+    "TIMER_ADMISSION SEED CONSENT ENABLE FIRST_EPOCH "
+    "FIRST_AUDIT SECOND_EPOCH SECOND_AUDIT CLEANUP FINAL_IDENTITY "
+).split())
+DIAG_REASONS = frozenset((
+    "UNSAFE_INPUT CHANGED_INPUT COMMAND_OUTPUT SYSTEMD_PROPERTIES DISPOSABLE_USER "
+    "VM_ENFORCING NONADMIN BOOT_ID LOGIN_MARKER EXISTING_LOCAL_LOGIN "
+    "EXISTING_USER_MANAGER USER_BUS LOOPBACK_ONLY DISPOSABLE_HOME PINNED_USER_UNIT "
+    "REQUIRED_CONSENT EXPECTED_SCHEDULER QUIET_UNIT_ENTRY TYPED_SYSTEMD_PROPERTIES MANAGER_STATE_ENV "
+    "FRESH_TIMER_STAMP INSTALLED_UNIT_SHAPE TIMER_OWNS_SERVICE CLEAN_TIMER CLEAN_SERVICE "
+    "CLEAN_TIMER_STAMP WORKBENCH_ACTIVE TIMED_UNIT_FAILED NOT_MINUTELY FRESH_PRIVATE_STATE "
+    "SQLITE_INTEGRITY OFF_BY_DEFAULT REALTIME_STEPPED SEED_UNIQUE SEED_STATE "
+    "FIRST_TIMER_POST SECOND_TIMER_DUPLICATE CLEAN_SQLITE_STATE CLEAN_PRIVATE_STATE PINNED_ROUTINE_STORE "
+    "INSTALLED_ROUTINE_STORE PRIVATE_HOME SAME_MANAGER_ENFORCING TIMER_EDGE_MISSING SERVICE_EXIT_MISSING "
+    "QUERY_TIMEOUT QUERY_FAILED INPUT_UNAVAILABLE INTERRUPTED UNCLASSIFIED "
+).split())
+
+
+def quiet_reason(exc):
+    if isinstance(exc, Blocked) and len(exc.args)==1 and type(exc.args[0]) is str:
+        return exc.args[0] if exc.args[0] in DIAG_REASONS else "UNCLASSIFIED"
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "QUERY_TIMEOUT"
+    if isinstance(exc, subprocess.CalledProcessError):
+        return "QUERY_FAILED"
+    if isinstance(exc, (OSError, KeyError, UnicodeError)):
+        return "INPUT_UNAVAILABLE"
+    if isinstance(exc, KeyboardInterrupt):
+        return "INTERRUPTED"
+    return "UNCLASSIFIED"
+
+
+def emit_diagnostic(nonce, phase, exc):
+    if phase in DIAG_PHASES and re.fullmatch("[a-f0-9]{32}", nonce):
+        print(f"DUSK-TIMER-DIAG:{nonce}:{phase}:{quiet_reason(exc)}", flush=True)
 
 
 class Blocked(Exception):
@@ -80,7 +116,8 @@ def loopback_only(raw):
     return names == ["lo"]
 
 
-def exact_login(nonce):
+def exact_login(nonce, diagnostic=lambda phase: None):
+    diagnostic("LOGIN")
     entry = pwd.getpwnam(ACCOUNT)
     uid = entry.pw_uid
     need(os.geteuid()==uid and 1000<=uid<60000 and entry.pw_dir in
@@ -107,6 +144,7 @@ def exact_login(nonce):
     need(query(["/usr/bin/loginctl","show-session",seat],keys)==
          dict(zip(keys,(ACCOUNT,str(uid),"yes","no","wayland","user","seat0","plasmalogin-autologin"))),
          "EXISTING_LOCAL_LOGIN")
+    diagnostic("USER_MANAGER")
     p = query(["/usr/bin/loginctl","show-user",str(uid)],("Linger","RuntimePath","Service"))
     runtime = Path("/run/user")/str(uid)
     need(p=={"Linger":"no","RuntimePath":str(runtime),"Service":f"user@{uid}.service"},
@@ -118,6 +156,7 @@ def exact_login(nonce):
     p = query(["/usr/bin/systemctl","show",f"user@{uid}.service"],("MainPID","ActiveState"))
     need(p["ActiveState"]=="active" and p["MainPID"].isdigit() and int(p["MainPID"])>1,
          "EXISTING_USER_MANAGER")
+    diagnostic("NETWORK")
     manager_proc = Path("/proc")/p["MainPID"]
     need(manager_proc.stat().st_uid==uid
          and loopback_only(Path("/proc/self/net/dev").read_text())
@@ -252,10 +291,12 @@ class Invocation:
 def wait_epoch(manager, threshold, previous=0, *, clock=time.monotonic,
                sleep=time.sleep, max_wait=MAX_WAIT):
     until=clock()+max_wait
+    saw_edge=False
     while clock()<until:
         manager.workbench_closed()
         trigger=manager.trigger()
         if trigger>max(threshold,previous):
+            saw_edge=True
             execution=manager.invocation()
             again=manager.trigger()
             if again==trigger and execution.start>=trigger and execution.exit>=execution.start:
@@ -264,7 +305,7 @@ def wait_epoch(manager, threshold, previous=0, *, clock=time.monotonic,
                 need(not previous or trigger-previous>=40_000_000, "NOT_MINUTELY")
                 return trigger
         sleep(0.5)
-    raise Blocked("TIMER_INVOCATION_UNPROVED")
+    raise Blocked("SERVICE_EXIT_MISSING" if saw_edge else "TIMER_EDGE_MISSING")
 
 
 def state_guards(path,uid):
@@ -290,7 +331,13 @@ def utc_stamp(d):
 
 
 def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.sleep,
-            utc_now=lambda:datetime.now(UTC)):
+            utc_now=lambda:datetime.now(UTC), diagnostic=lambda phase: None):
+    phase="TIMER_ADMISSION"
+    def track(step):
+        nonlocal phase
+        phase=step
+        diagnostic(step)
+    track(phase)
     manager.package_shape()
     need(manager.show(TIMER,"ActiveState","UnitFileState")==
          {"ActiveState":"inactive","UnitFileState":"disabled"} and
@@ -298,6 +345,7 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
          and manager.trigger()==0 and manager.invocation().start==0,"OFF_BY_DEFAULT")
     manager.workbench_closed()
     announce("OFF_BY_DEFAULT")
+    track("SEED")
     wall_ref,mono_ref=utc_now(),clock()
     def checked_clock():
         now=clock()
@@ -315,6 +363,7 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
         stamp,nextstamp=utc_stamp(due),utc_stamp(due+timedelta(days=1))
         need(read_counts(db)==([(1,TITLE,label,"UTC",stamp)],[],[]), "SEED_STATE")
         announce("SYNTHETIC_SEED_ONLY")
+        track("CONSENT")
         with consent.open("xb") as f:
             armed=True
             os.fchmod(f.fileno(),0o600)
@@ -322,17 +371,24 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
             f.flush()
             os.fsync(f.fileno())
         threshold=int(checked_clock()*1_000_000)
+        track("ENABLE")
         manager.turn_on()
+        track("FIRST_EPOCH")
         first=wait_epoch(manager,threshold,clock=checked_clock,sleep=sleep)
         checked_clock()
+        track("FIRST_AUDIT")
         once=([(1,TITLE,label,"UTC",nextstamp)],[(1,stamp,"posted")],[(1,TITLE,stamp,None)])
         need(read_counts(db)==once,"FIRST_TIMER_POST")
         announce("TIMER_FIRST_POST")
+        track("SECOND_EPOCH")
         wait_epoch(manager,threshold,first,clock=checked_clock,sleep=sleep)
         checked_clock()
+        track("SECOND_AUDIT")
         need(read_counts(db)==once,"SECOND_TIMER_DUPLICATE")
         announce("TIMER_SECOND_UNIQUE")
     finally:
+        failed_phase=phase
+        track("CLEANUP")
         if armed:
             # Revoke before waiting on systemd, even if its bus is failing.
             try:
@@ -349,6 +405,7 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
                  "CLEAN_SQLITE_STATE")
             db.unlink()
         need(not list(state.iterdir()),"CLEAN_PRIVATE_STATE")
+        track(failed_phase)
     announce("DISABLED_AND_CLEAN")
 
 
@@ -358,36 +415,44 @@ def main(args):
     nonce,service_pin,timer_pin,routine_pin=args[1:]
     need(re.fullmatch("[a-f0-9]{32}",nonce) and all(re.fullmatch("[a-f0-9]{64}",x)
          for x in (service_pin,timer_pin,routine_pin)), "TEST_PINS")
-    ident=exact_login(nonce)
-    uid,_,_,_,_,home=ident
-    check_units(service_pin,timer_pin)
-    source=APP/"aios/routines.py"
-    need(sha256(read(source,owner=0)).hexdigest()==routine_pin, "PINNED_ROUTINE_STORE")
-    sys.path.insert(0,str(APP))
-    from aios import routines
-    need(Path(routines.__file__).resolve()==source,"INSTALLED_ROUTINE_STORE")
-    manager=Manager(ident)
-    state=manager.state_dir()
-    need(state.is_relative_to(home),"PRIVATE_HOME")
-    state_guards(state,uid)
-    def announce(stage):
-        print("DUSK-TIMER:"+nonce+":"+stage,flush=True)
-    announce("EXISTING_LOCAL_MANAGER")
+    phase="LOGIN"
+    def diagnostic(step):
+        nonlocal phase
+        phase=step
     try:
-        observe(manager,state,routines.RoutineStore,announce)
-    except KeyboardInterrupt:
-        raise Blocked("INTERRUPTED") from None
-    need(exact_login(nonce)==ident and Path("/sys/fs/selinux/enforce").read_text().strip()=="1",
-         "SAME_MANAGER_ENFORCING")
-    manager.workbench_closed()
-    announce("DONE")
+        ident=exact_login(nonce,diagnostic)
+        uid,_,_,_,_,home=ident
+        diagnostic("PINNED_UNITS")
+        check_units(service_pin,timer_pin)
+        source=APP/"aios/routines.py"
+        need(sha256(read(source,owner=0)).hexdigest()==routine_pin, "PINNED_ROUTINE_STORE")
+        sys.path.insert(0,str(APP))
+        from aios import routines
+        need(Path(routines.__file__).resolve()==source,"INSTALLED_ROUTINE_STORE")
+        diagnostic("MANAGER_BIND")
+        manager=Manager(ident)
+        state=manager.state_dir()
+        need(state.is_relative_to(home),"PRIVATE_HOME")
+        state_guards(state,uid)
+        def announce(stage):
+            print("DUSK-TIMER:"+nonce+":"+stage,flush=True)
+        announce("EXISTING_LOCAL_MANAGER")
+        observe(manager,state,routines.RoutineStore,announce,diagnostic=diagnostic)
+        diagnostic("FINAL_IDENTITY")
+        need(exact_login(nonce)==ident and Path("/sys/fs/selinux/enforce").read_text().strip()=="1",
+             "SAME_MANAGER_ENFORCING")
+        manager.workbench_closed()
+        announce("DONE")
+    except (Exception, KeyboardInterrupt) as exc:
+        emit_diagnostic(nonce,phase,exc)
+        raise Blocked(quiet_reason(exc)) from None
 
 
 if __name__=="__main__":
     try:
         main(sys.argv[1:])
     except Blocked as fail:
-        # Messages are fixed internal labels only.
-        sys.exit("BLOCKED "+str(fail))
+        token=fail.args[0] if fail.args in (("EXPLICIT_TEST_ONLY",),("TEST_PINS",)) else quiet_reason(fail)
+        sys.exit("BLOCKED "+token)
     except Exception:
         sys.exit("BLOCKED PRIVATE_TIMER_FIXTURE")

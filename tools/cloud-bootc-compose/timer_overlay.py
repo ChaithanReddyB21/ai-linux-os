@@ -21,7 +21,7 @@ PINS = {
     "boot.py": "fc575c98dd27b97082a7dcc4286c44bf9191df6c3672cd756afff389bfa137f5",
     "plasma.py": "111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697",
     "timer_login_ready.py.in": "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab",
-    "guest_timer_probe.py": "fea921c343479007e2f5429ac6bd1d02971831e6b7ef468abfcc0ae54ba670a0",
+    "guest_timer_probe.py": "953e953b93796c2821cdcb184f14c12b6636351da661027b348d3595fd93ff76",
 }
 ASSETS = (
     "be312174712470cc3c3fc26ff150333656f9c73a72d8c733e455db9bcd48e39e",
@@ -35,6 +35,33 @@ TIMER = ("EXISTING_LOCAL_MANAGER","OFF_BY_DEFAULT","SYNTHETIC_SEED_ONLY","TIMER_
          "TIMER_SECOND_UNIQUE","DISABLED_AND_CLEAN","DONE")
 WATCH_NAME = "dusk-routine-watch.service"
 TIMER_NAME = "dusk-routine-proof.service"
+WATCH = ("BEGIN", "READY")
+PROBE_BEGIN = "BEGIN"
+PROBE_DONE = "VERIFIED"
+LABELS = frozenset(("HOST", "BOOT_SETUP", "WATCHER", "USER_MANAGER", "ADMISSION", "SEED",
+                    "FIRST_EPOCH", "SECOND_EPOCH", "CLEANUP", "QMP", "DISK", "MALFORMED"))
+PREFIXES = (b"DUSKDESK:", b"DUSK-WATCH:", b"DUSK-PROBE:", b"DUSK-TIMER:", b"DUSK-TIMER-DIAG:")
+DIAG = {
+    "LOGIN": "USER_MANAGER", "USER_MANAGER": "USER_MANAGER",
+    "NETWORK": "USER_MANAGER", "PINNED_UNITS": "USER_MANAGER",
+    "MANAGER_BIND": "USER_MANAGER", "TIMER_ADMISSION": "ADMISSION",
+    "SEED": "SEED", "CONSENT": "FIRST_EPOCH", "ENABLE": "FIRST_EPOCH",
+    "FIRST_EPOCH": "FIRST_EPOCH", "FIRST_AUDIT": "FIRST_EPOCH",
+    "SECOND_EPOCH": "SECOND_EPOCH", "SECOND_AUDIT": "SECOND_EPOCH",
+    "CLEANUP": "CLEANUP", "FINAL_IDENTITY": "CLEANUP",
+}
+REASONS = frozenset(("BOOT_ID CHANGED_INPUT CLEAN_PRIVATE_STATE CLEAN_SERVICE "
+                     "CLEAN_SQLITE_STATE CLEAN_TIMER CLEAN_TIMER_STAMP COMMAND_OUTPUT "
+                     "DISPOSABLE_HOME DISPOSABLE_USER EXISTING_LOCAL_LOGIN EXISTING_USER_MANAGER "
+                     "EXPECTED_SCHEDULER EXPLICIT_TEST_ONLY FIRST_TIMER_POST FRESH_PRIVATE_STATE "
+                     "FRESH_TIMER_STAMP INSTALLED_ROUTINE_STORE INSTALLED_UNIT_SHAPE INTERRUPTED "
+                     "LOGIN_MARKER LOOPBACK_ONLY MANAGER_STATE_ENV NONADMIN NOT_MINUTELY OFF_BY_DEFAULT "
+                     "PINNED_ROUTINE_STORE PINNED_USER_UNIT PRIVATE_HOME QUIET_UNIT_ENTRY REALTIME_STEPPED "
+                     "REQUIRED_CONSENT SAME_MANAGER_ENFORCING SECOND_TIMER_DUPLICATE SEED_STATE SEED_UNIQUE "
+                     "SQLITE_INTEGRITY SYSTEMD_PROPERTIES TEST_PINS TIMED_UNIT_FAILED "
+                     "TIMER_INVOCATION_UNPROVED TIMER_OWNS_SERVICE TYPED_SYSTEMD_PROPERTIES "
+                     "UNSAFE_INPUT USER_BUS VM_ENFORCING WORKBENCH_ACTIVE TIMER_EDGE_MISSING "
+                     "SERVICE_EXIT_MISSING QUERY_FAILED QUERY_TIMEOUT INPUT_UNAVAILABLE UNCLASSIFIED").split())
 FIRMWARE = 65535-8192
 SERIAL_CAP = 65536
 MONITOR_CAP = 262144
@@ -44,9 +71,9 @@ class Rejected(Exception):
     pass
 
 
-def need(ok):
+def need(ok, label="HOST"):
     if not ok:
-        raise Rejected("PRIVATE_TIMER_OVERLAY")
+        raise Rejected(label if label in LABELS else "MALFORMED")
 
 
 def bounded(path, limit, owner=None):
@@ -72,24 +99,35 @@ def prepare():
 
 
 def envelope(body, argv, check_build=False):
-    need(0<len(body)<=20_000 and all(x.isascii() for x in argv))
+    need(0<len(body)<=20_000 and len(argv)==(6 if check_build else 3) and
+         all(type(x) is str and x.isascii() for x in argv) and
+         argv[1]=="--test-only" and re.fullmatch("[a-f0-9]{32}",argv[2]))
     data=base64.b64encode(zlib.compress(body,9)).decode("ascii")
     # All inputs are verified local immutable script bytes and fixed command args.
     # Limit output before decompression, then authenticate the exact compiled bytes.
+    role="DUSK-PROBE" if check_build else "DUSK-WATCH"
+    after="VERIFIED" if check_build else "READY"
+    announce=role+":"+argv[2]+":"
     return (
         "import base64,hashlib,sys,zlib\n"
+        f"def report(s): print({announce!r}+s,flush=True)\n"
+        "report('BEGIN')\n"
         "o=zlib.decompressobj()\n"
         f"b=o.decompress(base64.b64decode({data!r},validate=True),{len(body)+1})\n"
         f"if len(b)!={len(body)} or not o.eof or o.unused_data or o.unconsumed_tail"
         f" or hashlib.sha256(b).hexdigest()!={hashlib.sha256(body).hexdigest()!r}:\n"
-        "    sys.exit('BLOCKED TIMER_PAYLOAD')\n"
+        "    report('REJECT'); sys.exit(1)\n"
         + (("from pathlib import Path\n"
           "with open('/usr/lib/ai-linux-os/BUILD-INFO.json','rb') as m:\n"
           "    manifest=m.read(65537)\n"
           f"if len(manifest)>65536 or hashlib.sha256(manifest).hexdigest()!={BUILD!r}:\n"
-          "    sys.exit('BLOCKED TIMER_BUILD')\n") if check_build else "") +
+          "    report('REJECT'); sys.exit(1)\n") if check_build else "") +
         f"sys.argv={argv!r}\n"
-        "exec(compile(b,'<private-fixture>','exec'),{'__name__':'__main__'})\n"
+        "try:\n"
+        "    exec(compile(b,'<private-fixture>','exec'),{'__name__':'__main__'})\n"
+        "except (Exception,SystemExit):\n"
+        "    report('REJECT'); sys.exit(1)\n"
+        f"report({after!r})\n"
     )
 
 
@@ -106,7 +144,7 @@ def unit(body, argv, watcher):
             "Type=oneshot\nRemainAfterExit=yes\nTimeoutStartSec=880s\nUMask=0022\n"
             "RuntimeDirectory=dusk-routine-fixture\nRuntimeDirectoryMode=0755\nRuntimeDirectoryPreserve=yes\n"
             "ReadWritePaths=-/var/home/duskkiosk -/home/duskkiosk /run/dusk-routine-fixture\n"
-            "StandardOutput=journal\n"
+            "StandardOutput=tty\nTTYPath=/dev/ttyS1\n"
         )
     else:
         header+=f"After={WATCH_NAME}\nRequires={WATCH_NAME}\nSuccessAction=poweroff\n"
@@ -148,13 +186,71 @@ def arguments(plasma, watcher, probe, accel, nonce):
     return args,size
 
 
+def transcript(data,nonce):
+    """Diagnostic grade only. Never use an incomplete prefix as success."""
+    if (type(data) is not bytes or len(data)>=SERIAL_CAP or type(nonce) is not str
+        or not re.fullmatch("[a-f0-9]{32}",nonce)):
+        return "MALFORMED"
+    challenge=nonce.encode("ascii")
+    def candidate(prefix, word):
+        return prefix+challenge+b":"+word.encode("ascii")
+    expected=[candidate(b"DUSKDESK:", s) for s in SETUP]
+    expected += [candidate(b"DUSK-WATCH:", s) for s in WATCH]
+    expected += [candidate(b"DUSK-PROBE:", PROBE_BEGIN)]
+    expected += [candidate(b"DUSK-TIMER:", s) for s in TIMER]
+    expected += [candidate(b"DUSK-PROBE:", PROBE_DONE)]
+    setup_i=len(SETUP)
+    watch_i=setup_i+len(WATCH)
+    probe_i=watch_i+1
+    def pending(i):
+        if i<setup_i: return "BOOT_SETUP"
+        if i<watch_i: return "WATCHER"
+        if i<=probe_i: return "USER_MANAGER"
+        return ("ADMISSION","SEED","FIRST_EPOCH","SECOND_EPOCH",
+                "CLEANUP","CLEANUP","CLEANUP","QMP")[i-probe_i-1]
+    rows=[row.removesuffix(b"\r") for row in data.split(b"\n")[:-1]
+          if row.startswith((*PREFIXES,b"BLOCKED "))]
+    tail=data.rsplit(b"\n",1)[-1]
+    i=0
+    for j,row in enumerate(rows):
+        if i>=len(expected):
+            return "MALFORMED"
+        if row==expected[i]:
+            i+=1
+            continue
+        phase=pending(i)
+        if i<setup_i and j==len(rows)-1:
+            words={"REJECT_"+SETUP[i]}
+            if SETUP[i]=="FRESH_OVERLAY":
+                words.add("REJECT_FEDORA_CONFIG")
+            if SETUP[i]=="FIXTURE_READY":
+                words.update(("REJECT_DUSK_LAYOUT","REJECT_WELCOME_CONFIG","REJECT_CONFIG_SECTION"))
+            if row in {candidate(b"DUSKDESK:",s) for s in words}:
+                return "BOOT_SETUP"
+        if phase=="WATCHER" and i==setup_i+1 and row==candidate(b"DUSK-WATCH:","REJECT") and j==len(rows)-1:
+            return phase
+        if i>=probe_i and row==candidate(b"DUSK-PROBE:","REJECT") and j==len(rows)-1:
+            return phase
+        prefix=b"DUSK-TIMER-DIAG:"+challenge+b":"
+        if i>=probe_i and row.startswith(prefix) and rows[j+1:]==[candidate(b"DUSK-PROBE:","REJECT")]:
+            # Use phase only if it agrees with the validated success prefix.
+            m=re.fullmatch(rb"([A-Z_]{1,32}):([A-Z_]{1,64})",row[len(prefix):])
+            if m and m[2].decode("ascii") in REASONS and DIAG.get(m[1].decode("ascii"))==phase:
+                return phase
+            # A guest cleanup error can occur during any armed phase. Keep
+            # the prior public phase; do not relay the diagnostic string.
+            if m and m[1]==b"CLEANUP" and m[2].decode("ascii") in REASONS and i>=probe_i+2:
+                return "CLEANUP"
+        return "MALFORMED"
+    if i==len(expected):
+        return "COMPLETE" if not tail and data.endswith(b"\n") else "MALFORMED"
+    # An unfinished final line may explain a timeout, but cannot be trusted.
+    return pending(i)
+
+
 def markers(data,nonce):
-    need(len(data)<SERIAL_CAP and data.endswith(b"\n"))
-    expected=[f"DUSKDESK:{nonce}:{s}".encode() for s in SETUP]
-    expected += [f"DUSK-TIMER:{nonce}:{s}".encode() for s in TIMER]
-    actual=[line.removesuffix(b"\r") for line in data.split(b"\n")
-            if line.startswith((b"DUSKDESK:",b"DUSK-TIMER:",b"BLOCKED "))]
-    need(actual==expected)
+    grade=transcript(data,nonce)
+    need(grade=="COMPLETE",grade)
 
 
 def monitor(base,data,rc,errors):
@@ -175,16 +271,26 @@ def guest(plasma,watcher,probe,work,nonce):
     serial=work/"serial"
     serial.touch(exist_ok=False)
     log,err=work/"monitor",work/"errors"
+    timed_out=False
+    noisy=False
     with log.open("xb") as output,err.open("xb") as errors:
         child=subprocess.Popen(argv,cwd=work,stdin=subprocess.PIPE,stdout=output,stderr=errors)
         try:
-            for name,request in (("ready","qmp_capabilities"),("start","cont")):
-                child.stdin.write(json.dumps({"execute":request,"id":name}).encode()+b"\n")
-                child.stdin.flush()
+            try:
+                for name,request in (("ready","qmp_capabilities"),("start","cont")):
+                    child.stdin.write(json.dumps({"execute":request,"id":name}).encode()+b"\n")
+                    child.stdin.flush()
+            except (OSError,AttributeError) as exc:
+                raise Rejected("QMP") from exc
             until=time.monotonic()+1450
             while child.poll() is None:
-                need(time.monotonic()<until and serial.stat().st_size<SERIAL_CAP and
-                     log.stat().st_size<MONITOR_CAP and err.stat().st_size<SERIAL_CAP)
+                if (serial.stat().st_size>=SERIAL_CAP or log.stat().st_size>=MONITOR_CAP
+                    or err.stat().st_size>=SERIAL_CAP):
+                    noisy=True
+                    break
+                if time.monotonic()>=until:
+                    timed_out=True
+                    break
                 try:
                     child.wait(timeout=2)
                 except subprocess.TimeoutExpired:
@@ -198,8 +304,21 @@ def guest(plasma,watcher,probe,work,nonce):
                     child.kill()
                     child.wait(timeout=12)
             child.stdin.close()
-    monitor(plasma.base,bounded(log,MONITOR_CAP),child.returncode,bounded(err,SERIAL_CAP))
-    markers(bounded(serial,SERIAL_CAP),nonce)
+    if noisy:
+        raise Rejected("MALFORMED")
+    # First establish the bounded guest phase even when QMP exit was not clean.
+    # A complete transcript is not success: the original shutdown verifier is
+    # still mandatory, where a late timeout also cannot become a pass.
+    try:
+        serial_raw=bounded(serial,SERIAL_CAP)
+    except (OSError,Rejected) as exc:
+        raise Rejected("MALFORMED") from exc
+    markers(serial_raw,nonce)
+    need(not timed_out,"QMP")
+    try:
+        monitor(plasma.base,bounded(log,MONITOR_CAP),child.returncode,bounded(err,SERIAL_CAP))
+    except Exception as exc:
+        raise Rejected("QMP") from exc
 
 
 def stage(path, expected):
@@ -218,25 +337,36 @@ def verify(plasma,watcher,probe,path,expected):
     base=plasma.base
     need(os.geteuid()!=0 and sys.platform=="linux" and os.uname().machine=="x86_64" and
          shutil.disk_usage("/tmp").free>=8*1024**3)
-    disk=stage(path,expected)
-    base.check_header(disk)
-    info=json.loads(base.image("info","-f","qcow2","--output=json",disk))
-    need(info["format"]=="qcow2" and not {"backing-filename","full-backing-filename"} & info.keys()
-         and not info.get("snapshots") and not info.get("encrypted") and not info.get("dirty-flag")
-         and not {"data-file","encrypt"} & info["format-specific"]["data"].keys())
-    base.image("check","-f","qcow2",disk)
-    need(base.digest(disk)==expected)
+    try:
+        disk=stage(path,expected)
+        base.check_header(disk)
+        info=json.loads(base.image("info","-f","qcow2","--output=json",disk))
+        need(info["format"]=="qcow2" and not {"backing-filename","full-backing-filename"} & info.keys()
+             and not info.get("snapshots") and not info.get("encrypted") and not info.get("dirty-flag")
+             and not {"data-file","encrypt"} & info["format-specific"]["data"].keys())
+        base.image("check","-f","qcow2",disk)
+        need(base.digest(disk)==expected)
+    except Exception as exc:
+        raise Rejected("DISK") from exc
     with tempfile.TemporaryDirectory(prefix="dusk-timer-private-",dir="/tmp") as folder:
         work=Path(folder)
         shutil.copyfile(base.OVMF/"OVMF_CODE_4M.fd",work/"code.fd")
         shutil.copyfile(base.OVMF/"OVMF_VARS_4M.fd",work/"vars.fd")
         overlay=work/"overlay.qcow2"
-        base.image("create","-f","qcow2","-F","qcow2","-b",disk,overlay)
+        try:
+            base.image("create","-f","qcow2","-F","qcow2","-b",disk,overlay)
+        except Exception as exc:
+            raise Rejected("DISK") from exc
         try:
             guest(plasma,watcher,probe,work,secrets.token_hex(16))
         finally:
-            base.image("check","-f","qcow2",overlay)
-            need(base.digest(disk)==expected)
+            try:
+                try:
+                    base.image("check","-f","qcow2",overlay)
+                finally:
+                    need(base.digest(disk)==expected,"DISK")
+            except Exception as exc:
+                raise Rejected("DISK") from exc
 
 
 def main(argv):
@@ -255,6 +385,8 @@ def main(argv):
 if __name__=="__main__":
     try:
         main(sys.argv[1:])
-    except Exception:
-        sys.exit("BLOCKED PRIVATE_TIMER_OVERLAY")
-
+    except Exception as exc:
+        # Only locally enumerated labels may reach the receipt, never reason text.
+        label=exc.args[0] if type(exc) is Rejected and len(exc.args)==1 else "HOST"
+        print("BLOCKED TIMER_"+(label if type(label) is str and label in LABELS else "HOST"),flush=True)
+        sys.exit(1)

@@ -42,7 +42,8 @@ class Offline(unittest.TestCase):
         for accel in ("tcg","kvm"):
             args,size=a.arguments(self.plasma,self.watcher,self.probe,accel,NONCE)
             units=credentials(args)
-            self.assertEqual(size,42752)
+            fields=[args[i+1] for i,v in enumerate(args) if v == "-smbios"]
+            self.assertEqual(size,6+sum(len(f.removeprefix("type=11,value="))+1 for f in fields))
             self.assertLessEqual(size,a.FIRMWARE)
             self.assertEqual(set(units),{"systemd.extra-unit."+i for i in
               ("dusk-fixture.service",a.WATCH_NAME,a.TIMER_NAME)}|{"systemd.unit-dropin.multi-user.target"})
@@ -68,22 +69,31 @@ class Offline(unittest.TestCase):
                 self.assertIsNotNone(code)
 
     def test_envelope_does_not_run_wrong_payload(self):
-        code=a.envelope(b"print('PARTIAL')",["dummy"])
+        args=["dummy","--test-only",NONCE]
+        code=a.envelope(b"print('PARTIAL')",args)
         out=io.StringIO()
         with patch.object(a.sys,"argv",["before"]),contextlib.redirect_stdout(out):
             exec(code,{})
-        self.assertEqual(out.getvalue(),"PARTIAL\n")
-        with self.assertRaisesRegex(SystemExit,"BLOCKED TIMER_PAYLOAD"):
-            exec(code.replace(a.hashlib.sha256(b"print('PARTIAL')").hexdigest(),"0"*64),{})
-        self.assertEqual(out.getvalue(),"PARTIAL\n")
+        self.assertEqual(out.getvalue(),f"DUSK-WATCH:{NONCE}:BEGIN\nPARTIAL\nDUSK-WATCH:{NONCE}:READY\n")
+        with self.assertRaisesRegex(SystemExit,"^1$"):
+            with contextlib.redirect_stdout(io.StringIO()) as rejected:
+                exec(code.replace(a.hashlib.sha256(b"print('PARTIAL')").hexdigest(),"0"*64),{})
+        self.assertEqual(out.getvalue(),f"DUSK-WATCH:{NONCE}:BEGIN\nPARTIAL\nDUSK-WATCH:{NONCE}:READY\n")
         with self.assertRaises(a.Rejected):
-            a.envelope(b"x"*20001,["dummy"])
+            a.envelope(b"x"*20001,args)
         with self.assertRaises(a.Rejected):
             a.arguments(self.plasma,a.os.urandom(19000),a.os.urandom(19000),"tcg",NONCE)
 
+    @staticmethod
+    def markers():
+        return ([f"DUSKDESK:{NONCE}:{s}".encode() for s in a.SETUP]+
+                [f"DUSK-WATCH:{NONCE}:{s}".encode() for s in a.WATCH]+
+                [f"DUSK-PROBE:{NONCE}:BEGIN".encode()]+
+                [f"DUSK-TIMER:{NONCE}:{s}".encode() for s in a.TIMER]+
+                [f"DUSK-PROBE:{NONCE}:VERIFIED".encode()])
+
     def test_exact_markers_reject_spoofs_truncation_extras(self):
-        stages=[f"DUSKDESK:{NONCE}:{s}".encode() for s in a.SETUP]+[
-                f"DUSK-TIMER:{NONCE}:{s}".encode() for s in a.TIMER]
+        stages=self.markers()
         exact=b"\r\n".join(stages)+b"\r\n"
         a.markers(b"firmware note\n"+exact,NONCE)
         for raw in [exact.rstrip(),exact+stages[-1]+b"\n",exact.replace(stages[4],b""),exact.replace(
@@ -91,6 +101,57 @@ class Offline(unittest.TestCase):
                     exact+b"BLOCKED PRIVATE\n",exact.replace(stages[1],stages[1]+b"\xff"),
                     exact+b"\0"*65536,exact.replace(stages[7],b"spoof "+stages[7])]:
             with self.assertRaises(a.Rejected): a.markers(raw,NONCE)
+
+    def test_each_bounded_prefix_is_a_diagnostic_never_a_pass(self):
+        stages=self.markers()
+        expected=(["BOOT_SETUP"]*8+["WATCHER"]*2+["USER_MANAGER"]*2+
+                  ["ADMISSION","SEED","FIRST_EPOCH","SECOND_EPOCH","CLEANUP","CLEANUP","CLEANUP"])
+        self.assertEqual(len(expected),len(stages))
+        for count,label in enumerate(expected):
+            with self.subTest(count=count,label=label):
+                prefix=b"\n".join(stages[:count])+b"\n"
+                self.assertEqual(a.transcript(prefix,NONCE),label)
+                self.assertEqual(a.transcript(prefix+b"DUSK-WATCH:PARTIAL",NONCE),label)
+                with self.assertRaisesRegex(a.Rejected,"^"+label+"$"):
+                    a.markers(prefix,NONCE)
+        self.assertEqual(a.transcript(b"\n".join(stages)+b"\n",NONCE),"COMPLETE")
+
+    def test_watcher_and_probe_rejects_are_nonce_bound(self):
+        stages=self.markers()
+        reject=lambda p: f"{p}:{NONCE}:REJECT".encode()
+        self.assertEqual(a.transcript(b"\n".join(stages[:9]+[reject("DUSK-WATCH")])+b"\n",NONCE),"WATCHER")
+        self.assertEqual(a.transcript(b"\n".join(stages[:13]+[reject("DUSK-PROBE")])+b"\n",NONCE),"SEED")
+        for line in (reject("DUSK-PROBE").replace(NONCE.encode(),b"b"*32),
+                     reject("DUSK-PROBE")+b" PRIVATE",reject("DUSK-PROBE")+b"\0",
+                     b"DUSK-WATCH:"+NONCE.encode()+b":REJECT",b"DUSK-TIMER:evil"):
+            self.assertEqual(a.transcript(b"\n".join(stages[:13]+[line])+b"\n",NONCE),"MALFORMED")
+
+    def test_probe_diag_is_failure_only_bound_to_stage_no_raw_reasons(self):
+        stages=self.markers()
+        emit=lambda phase,reason: f"DUSK-TIMER-DIAG:{NONCE}:{phase}:{reason}".encode()
+        reject=f"DUSK-PROBE:{NONCE}:REJECT".encode()
+        for phase,reason,count,label in [
+            ("USER_MANAGER","USER_BUS",11,"USER_MANAGER"),("TIMER_ADMISSION","INSTALLED_UNIT_SHAPE",12,"ADMISSION"),
+            ("SEED","SEED_STATE",13,"SEED"),("FIRST_AUDIT","FIRST_TIMER_POST",14,"FIRST_EPOCH"),
+            ("SECOND_EPOCH","TIMER_EDGE_MISSING",15,"SECOND_EPOCH"),
+            ("CLEANUP","CLEAN_SQLITE_STATE",13,"CLEANUP"),("FINAL_IDENTITY","SAME_MANAGER_ENFORCING",17,"CLEANUP"),
+        ]:
+            msg=emit(phase,reason)
+            body=b"\n".join(stages[:count]+[msg,reject])+b"\n"
+            with self.assertRaisesRegex(a.Rejected,"^"+label+"$"):
+                a.markers(body,NONCE)
+            for extra in ([msg],[msg,msg,reject],[msg,reject,stages[-1]],
+                          [emit("UNTRUSTED","USER_BUS"),reject],
+                          [emit(phase,"PRIVATE_PATH"),reject],
+                          [msg.replace(NONCE.encode(),b"c"*32),reject]):
+                bad=b"\n".join(stages[:count]+extra)+b"\n"
+                with self.assertRaisesRegex(a.Rejected,"^MALFORMED$"):
+                    a.markers(bad,NONCE)
+
+    def test_only_fixed_blocked_stdout_no_stderr(self):
+        import subprocess,sys
+        r=subprocess.run([sys.executable,"-I","-B",str(Path(__file__).with_name("timer_overlay.py")),"INVALID"],capture_output=True,check=False)
+        self.assertEqual((r.returncode,r.stdout,r.stderr),(1,b"BLOCKED TIMER_HOST\n",b""))
 
     def test_monitor_requires_ordered_acks_and_guest_poweroff(self):
         a.monitor(self.plasma.base,qmp(*MESSAGES),0,b"")
@@ -127,7 +188,9 @@ class Offline(unittest.TestCase):
             a.main(["--preflight"])
             with self.assertRaises(a.Rejected): a.main([])
             verify.assert_not_called()
-        self.assertEqual(out.getvalue(),"PASS STATIC_TIMER_OVERLAY 42752 NO_VM\n")
+        m=re.fullmatch(r"PASS STATIC_TIMER_OVERLAY ([1-9][0-9]{0,4}) NO_VM\n",out.getvalue())
+        self.assertIsNotNone(m)
+        self.assertLessEqual(int(m[1]),a.FIRMWARE)
 
 
 if __name__=="__main__":
