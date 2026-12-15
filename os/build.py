@@ -24,7 +24,7 @@ ROOT = HERE.parent
 # live database, the user's home, a trial workspace or a model cache.
 APP = (
     "aios/__init__.py", "aios/__main__.py", "aios/workbench.py",
-    "aios/service.py", "aios/routines.py", "aios/usage.py",
+    "aios/service.py", "aios/background_routines.py", "aios/routines.py", "aios/usage.py",
     "aios/trial.py", "aios/agent_desk.py",
     "aios/guest_supervisor.py", "aios/provider.py", "aios/trial_receipts.py",
     "ui/index.html", "ui/mark.svg", "ui/styles.css", "ui/app.js",

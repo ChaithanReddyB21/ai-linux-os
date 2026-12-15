@@ -218,6 +218,17 @@ function records(key) {
         typeof item[key === 'today' ? 'done' : 'paused'] === 'boolean')) return null;
   return list;
 }
+function backgroundRoutinesCard(report) {
+  // The local service verifies both consent and the user manager. Never infer On
+  // from saved routines, and keep an absent or unknown field local to this card.
+  const state = isRecord(report) && Object.hasOwn(report, 'state') ? report.state : null;
+  const label = state === 'on' ? 'On' : state === 'off' ? 'Off' : 'Unavailable';
+  return group('Background routines', tag('div','note',
+    tag('p','',tag('strong','', 'Status: ' + label)),
+    tag('p','','Needs an active Linux login and does not wake this PC.'),
+    state === 'on' ? tag('p','','Dusk can check routines while Workbench is closed.') :
+      label === 'Unavailable' ? tag('p','','Workbench could not verify background scheduling.') : null));
+}
 function renderToday() {
   const items = records('today');
   const schedules = records('routines');
@@ -250,7 +261,8 @@ function renderToday() {
     content.append(group('Next reminder', tag('div','panel',
       link('routines','loop',next.title,dateLabel(next.next_at)))));
   }
-  return tag('div','columns',content,group('On this PC',links));
+  return tag('div','columns',content,tag('div','stack',
+    group('On this PC',links),backgroundRoutinesCard(snapshot.background_routines)));
 }
 function scheduleLabel(row) {
   const names = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];

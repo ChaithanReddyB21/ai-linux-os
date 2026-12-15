@@ -39,6 +39,13 @@ class LayerTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         recipe = (root / "os/Containerfile").read_text().splitlines()
         manifest = json.load(layer.extractfile("usr/lib/ai-linux-os/BUILD-INFO.json"))
+        for key in ("aios/background_routines.py", "ui/app.js"):
+            installed = layer.getmember("usr/lib/ai-linux-os/" + key)
+            self.assertTrue(installed.isfile())
+            self.assertEqual((installed.uid, installed.gid, installed.mode), (0, 0, 0o644))
+            body = layer.extractfile(installed).read()
+            self.assertEqual(body, (root / key).read_text(encoding="utf-8-sig").encode())
+            self.assertEqual(hashlib.sha256(body).hexdigest(), manifest["sources"]["payload/" + key])
         units = {f"desktop/systemd/dusk-routine.{suffix}":
                  f"usr/lib/systemd/user/dusk-routine.{suffix}" for suffix in ("service", "timer")}
         expected = {

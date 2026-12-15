@@ -49,6 +49,7 @@ def make_server(
     status: Status = default_status,
     port: int = 0,
     *, command: Command | None = None,
+    background_status: Status | None = None,
 ) -> ThreadingHTTPServer:
     root = ui.resolve()
     command_token = secrets.token_urlsafe(32)
@@ -143,6 +144,15 @@ def make_server(
             if path == "/api/status":
                 try:
                     data = dict(status())
+                    # An unavailable optional subsystem must not break Today.
+                    try:
+                        report = background_status() if background_status is not None else None
+                    except Exception:
+                        report = None
+                    state = report.get("state") if type(report) is dict else None
+                    data["background_routines"] = {
+                        "state": state if type(state) is str and state in ("off", "on") else "unavailable",
+                    }
                     if command is not None:
                         data["command_token"] = command_token
                     body = json.dumps(data, allow_nan=False).encode("utf-8")
@@ -320,7 +330,9 @@ def main() -> int:
             stop.wait(30)
 
     ui = Path(__file__).resolve().parent.parent / "ui"
-    with make_server(ui, service.project_status, args.port, command=service.command if service.routines is not None else None) as server:
+    with make_server(ui, service.project_status, args.port,
+                     command=service.command if service.routines is not None else None,
+                     background_status=service.background_routines_status) as server:
         thread = threading.Thread(target=tick_loop, name="routine-poll", daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}/"
