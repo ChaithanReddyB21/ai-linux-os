@@ -66,9 +66,12 @@ class Timeout(unittest.TestCase):
             boot.expired_boot(self.root, lines, NONCE, 2, "prior")
         with self.assertRaisesRegex(boot.Failure, "^no verified TRIAL_OFFLINE$"):
             boot.expired_boot(self.root, lines + prefix + "WORKBENCH_OFFLINE\n", NONCE, 2, "prior")
-        with self.assertRaisesRegex(boot.Failure, "^no verified RESTORED_MARKER$"):
+        with self.assertRaisesRegex(boot.Failure, "^no verified TODAY_OFFLINE$"):
             boot.expired_boot(self.root, lines + prefix + "WORKBENCH_OFFLINE\n" +
                               prefix + "TRIAL_OFFLINE\n", NONCE, 2, "prior")
+        with self.assertRaisesRegex(boot.Failure, "^no verified RESTORED_MARKER$"):
+            boot.expired_boot(self.root, lines + prefix + "WORKBENCH_OFFLINE\n" +
+                              prefix + "TRIAL_OFFLINE\n" + prefix + "TODAY_OFFLINE\n", NONCE, 2, "prior")
         self.monitor.write_bytes(b'{"QMP":{}}\n{"event":"RESUME"}\n')
         with self.assertRaisesRegex(boot.Failure, "^no verified START: RESUMED_SERIAL_DATA$"):
             boot.expired_boot(self.root, "DUSK:" + NONCE + ":1:START\n", NONCE, 2, "prior")

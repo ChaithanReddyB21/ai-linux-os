@@ -1,4 +1,4 @@
-name: Dusk offline Workbench and safe Trial proof
+name: Dusk offline Workbench, Trial and Today proof
 on:
   push:
     branches: [cloud-dusk-frame]
@@ -91,22 +91,22 @@ jobs:
 
           gate=BOOT_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/boot.py" > "$work/boot.py"
-          echo '364d58ebb0d0579a32b4bd8b81af165e0dfbe5cd1e9e4975b1b91b1257c933b0  ../boot.py' | sha256sum --check --status
+          echo 'db05d94d5368ad61644bba75f72e8d7cc75b0c04ca89e1fecd55a42b0d303bdd  ../boot.py' | sha256sum --check --status
           [[ -r /usr/share/OVMF/OVMF_CODE_4M.fd && -r /usr/share/OVMF/OVMF_VARS_4M.fd ]]
           echo 'PASS PINNED_BOOT_CHECK' >&3
           gate=BOOT_TIMEOUT_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_boot_timeout.py" > "$work/test_boot_timeout.py"
-          echo '3ab5e43dbf7bcf4b6f0db995f9769baf4b4d0ed39c731c1fdb7ee478458ab870  ../test_boot_timeout.py' | sha256sum --check --status
+          echo '1aca954bb6c5b0bf52b9b5306f15e3cab09e6e6abc79809f5d113b55ef248ca6  ../test_boot_timeout.py' | sha256sum --check --status
           timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_boot_timeout.py"
           echo 'PASS BOOT_TIMEOUT_REGRESSION' >&3
           gate=TRIAL_MARKER_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_trial_markers.py" > "$work/test_trial_markers.py"
-          echo '47892cd2c03f01f3e02d2a9e6e078ba389610b1c2e191bf151ea6ac2a5070862  ../test_trial_markers.py' | sha256sum --check --status
+          echo '98705dea0bd503440105b5494a52b3f2598e41b7ce9de0e02eb80bfc35027913  ../test_trial_markers.py' | sha256sum --check --status
           timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_trial_markers.py"
           echo 'PASS TRIAL_MARKER_REGRESSION' >&3
           gate=PLASMA_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/plasma.py" > "$work/plasma.py"
-          echo '093c35b8c0a97eafc6a7cacd8af088002b0f64969321efaaa4349dbe7c71dde3  ../plasma.py' | sha256sum --check --status
+          echo '9329659c6a2b03ccc747b8a5aaebf156b042830ef19ae58c7d12894ec684c932  ../plasma.py' | sha256sum --check --status
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=PLASMA_OBSERVER_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_observer.py" > "$work/test_observer.py"
@@ -424,7 +424,7 @@ jobs:
           [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
           [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
           [[ -f "$work/boot.py" && ! -L "$work/boot.py" && -O "$work/boot.py" ]]
-          echo "364d58ebb0d0579a32b4bd8b81af165e0dfbe5cd1e9e4975b1b91b1257c933b0  $work/boot.py" | sha256sum --check --status
+          echo "db05d94d5368ad61644bba75f72e8d7cc75b0c04ca89e1fecd55a42b0d303bdd  $work/boot.py" | sha256sum --check --status
           gate=BOOT_FREE_SPACE
           [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
           gate=TWO_COLD_BOOTS

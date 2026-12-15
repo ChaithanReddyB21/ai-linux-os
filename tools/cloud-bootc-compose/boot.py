@@ -336,6 +336,189 @@ if phase == 2:
     need(installed_trial(), "TRIAL_OFFLINE")
 
 '''
+TODAY_CASE = r'''"""Regular-user Workbench check. Run with no arguments on a disposable offline Dusk VM."""
+import contextlib
+import datetime as dt
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+
+BUILD = '121b2bc29264ef4a6f33243932b465ca12e7f01a4a90fdf4d151c7e397a36535'
+stage = "PRECHECK"
+
+
+def check(condition):
+    if not condition:
+        raise RuntimeError
+
+
+@contextlib.contextmanager
+def workbench(cmd, package, home):
+    global stage
+    stage = "LAUNCH"
+    env = dict(PATH='/usr/bin:/bin', HOME=str(home), XDG_STATE_HOME=str(home/'xdg'), LANG='C.UTF-8')
+    with subprocess.Popen([*cmd,'--state-dir',str(home/'state'),'--port','0'], cwd=package, env=env,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        try:
+            check(select.select([process.stdout],[],[],45)[0])
+            match = re.fullmatch(rb'http://127\.0\.0\.1:([1-9][0-9]{3,4})/\n', process.stdout.readline(64))
+            check(match and process.poll() is None)
+            port = int(match[1])
+            check(1024 <= port <= 65535)
+            def request(body=None, token='', expected=200):
+                check(process.poll() is None)
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+                try:
+                    if body is None:
+                        c.request("GET", "/api/status")
+                    else:
+                        headers = {"Content-Type":"application/json","Origin":"http://127.0.0.1:"+str(port),
+                                   "X-AIOS-CSRF":token}
+                        c.request("POST","/api/command", json.dumps(body), headers)
+                    reply = c.getresponse()
+                    check(reply.status == expected and reply.getheader('Cache-Control') == 'no-store')
+                    check(reply.getheader('Content-Type')=='application/json')
+                    raw = reply.read(32769)
+                    check(len(raw)<=32768)
+                    data = json.loads(raw)
+                    if body is not None:
+                        if expected != 200:
+                            check('error' in data)
+                            return
+                        check(data['ok'] is True)
+                        return data['result']
+                    check(data['routines_available'] is True)
+                    usage = data['usage']
+                    check(usage['available'] is True and usage['api_enabled'] is False)
+                    check(all(type(usage[k]) is int and usage[k]==0 for k in ('spent_tokens','spent_micros','held_tokens',
+                              'settled_calls','reserved_calls','reported_calls','unknown_calls')))
+                    check(re.fullmatch(r'[A-Za-z0-9_-]{43}', data['command_token']))
+                    return data
+                finally:
+                    c.close()
+            yield request
+        finally:
+            if process.poll() is None:
+                process.send_signal(signal.SIGINT)
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+        check(process.returncode==0)
+
+
+def run():
+    global stage
+    check(os.geteuid()!=0)
+    os.umask(0o077)
+    if len(sys.argv)==1:
+        package=Path('/usr/lib/ai-linux-os')
+        cmd=['/usr/bin/ai-linux-os']
+    else:
+        check(sys.argv[1:]==['--local-stage'])
+        package=Path(__file__).resolve().parent/'staged/payload'
+        cmd=[sys.executable,'-B','-Es','-m','aios']
+    build=(package/'BUILD-INFO.json').read_bytes()
+    check(hashlib.sha256(build).hexdigest()==BUILD)
+    sources=json.loads(build)['sources']
+    for name,digest in sources.items():
+        if name.startswith("payload/"):
+            check(hashlib.sha256((package/name[8:]).read_bytes()).hexdigest()==digest)
+    if len(sys.argv)==1:
+        check(hashlib.sha256(Path(cmd[0]).read_bytes()).hexdigest()==sources['ai-linux-os'])
+    # DynamicUser plus ProtectSystem=strict can leave /tmp read-only.
+    # Use the service's private StateDirectory, never a real user's Workbench home.
+    base = os.environ.get("STATE_DIRECTORY")
+    if base:
+        check(Path(base).is_absolute() and Path(base).stat().st_uid == os.geteuid())
+    with tempfile.TemporaryDirectory(dir=base) as tmp:
+        home=Path(tmp)
+        with workbench(cmd,package,home) as api:
+            stage="EMPTY"
+            start=api()
+            check(not start['today'] and not start['routines'])
+            token=start["command_token"]
+            task={"command":"add-today","title":"Dusk synthetic checklist"}
+            stage="CSRF"
+            api(task,'incorrect',403)
+            check(not api()['today'])
+            stage="TODAY"
+            todo=api(task,token)
+            check(todo["title"]==task["title"] and todo['done'] is False)
+            check(api()['today']==[todo])
+            complete={"command":"complete-today","id":todo['id']}
+            done=api(complete,token)
+            check(done["done"] is True and done['completed_at'] and api(complete,token)==done)
+            check(api()["today"]==[done])
+            reopened=api(dict(complete,done=False),token)
+            check(reopened==todo)
+            stage="ROUTINE"
+            at=(dt.datetime.now(dt.UTC)+dt.timedelta(hours=6)).strftime("%H:%M")
+            routine=api(dict(command="add-routine",title="Dusk synthetic routine",at=at,tz="UTC"),token)
+            check(routine['at']==at and routine['tz']=="UTC" and routine['paused'] is False)
+            skip=dict(command="skip-routine",id=routine['id'],expected_next_at=routine["next_at"])
+            new=api(skip,token)
+            check(dt.datetime.fromisoformat(new['next_at'])-dt.datetime.fromisoformat(routine['next_at'])==dt.timedelta(days=1))
+            api(skip,token,409)
+            check(api()["routines"]==[new])
+            paused=api(dict(command="pause-routine",id=routine['id']),token)
+            check(paused==dict(new,paused=True))
+            check(api()['routines']==[paused])
+        with workbench(cmd,package,home) as api:
+            stage="RESTART"
+            restored=api()
+            check(restored["today"]==[todo] and restored["routines"]==[paused])
+            check(token!=restored['command_token'])
+            api(task,token,403)
+            check(api()['today']==[todo])
+            check(api(dict(command="resume-routine",id=routine['id']),restored['command_token'])==new)
+            check(api()['routines']==[new])
+        stage="NO_USAGE"
+        check(not (home/'state/usage.sqlite3').exists())
+    print('PASS '+('INSTALLED' if len(sys.argv)==1 else 'STAGED')+' TODAY ROUTINE RESTART STALE_SKIP_REJECTED API_OFF')
+
+
+if __name__=='__main__':
+    try:
+        run()
+    except Exception:
+        sys.exit("FAIL WORKBENCH_"+stage)
+'''
+TODAY_PROBE = "TODAY_CASE = " + repr(TODAY_CASE) + "\n" + r'''
+def installed_today():
+    try:
+        require(os.geteuid() != 0)
+        runtime = Path("/run") / ("dusk-trial-" + nonce)
+        require(os.environ["RUNTIME_DIRECTORY"] == str(runtime))
+        require(runtime.resolve(strict=True) == runtime)
+        info = runtime.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+                and stat.S_IMODE(info.st_mode) == 0o700)
+        with tempfile.TemporaryDirectory(dir=runtime, prefix="today-") as tmp:
+            env = {"PATH": "/usr/bin:/bin", "HOME": tmp, "XDG_STATE_HOME": tmp,
+                   "STATE_DIRECTORY": tmp, "TMPDIR": tmp, "LANG": "C.UTF-8", "TZ": "UTC"}
+            result = subprocess.run(
+                ["/usr/bin/python3", "-I", "-B", "-"], input=TODAY_CASE.encode(),
+                cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=180)
+            return (result.returncode == 0 and result.stdout ==
+                    b"PASS INSTALLED TODAY ROUTINE RESTART STALE_SKIP_REJECTED API_OFF\n")
+    except Exception:
+        return False
+
+if phase == 2:
+    need(installed_today(), "TODAY_OFFLINE")
+
+'''
 PROBE_TAIL = r'''boot = str(uuid.UUID(P("/proc/sys/kernel/random/boot_id").read_text().strip()))
 marker = state / "proof"
 if phase == 1:
@@ -378,7 +561,7 @@ def probe_unit(nonce, phase):
     need(re.fullmatch("[0-9a-f]{32}", nonce) and phase in (1, 2), "invalid challenge")
     runtime = ("RuntimeDirectory=dusk-trial-" + nonce + "\nRuntimeDirectoryMode=0700\n"
                if phase == 2 else "")
-    probe = PROBE_HEAD + (WORKBENCH_PROBE + TRIAL_PROBE if phase == 2 else "") + PROBE_TAIL
+    probe = PROBE_HEAD + (WORKBENCH_PROBE + TRIAL_PROBE + TODAY_PROBE if phase == 2 else "") + PROBE_TAIL
     script = probe.replace("NONCE_HERE", nonce).replace("PHASE_HERE", str(phase))
     return """[Unit]
 Description=Dusk ephemeral installed disk probe
@@ -435,7 +618,7 @@ def validate_markers(serial, nonce, phase, prior):
     expected = ["START", "NONADMIN", "UEFI", "FEDORA_OSTREE", "ENFORCING",
                 "INSTALLED_EXT4", "PINNED_BUILD", "DUSK_INTEGRITY", "APP_LABELS", "WORKBENCH_CLI"]
     expected += (["WROTE_MARKER"] if phase == 1 else
-                 ["WORKBENCH_OFFLINE", "TRIAL_OFFLINE", "RESTORED_MARKER", "PRIOR:" + prior])
+                 ["WORKBENCH_OFFLINE", "TRIAL_OFFLINE", "TODAY_OFFLINE", "RESTORED_MARKER", "PRIOR:" + prior])
     for i, item in enumerate(expected):
         need(i < len(toks) and toks[i] == item, "no verified " + item.split(":")[0])
     tail = toks[len(expected):]
@@ -544,7 +727,7 @@ def start(work, accel, nonce, phase, prior):
     evidence = validate_markers(serial.read_text(encoding="ascii", errors="replace"), nonce, phase, prior)
     validate_shutdown((work / "monitor").read_bytes(), p.returncode, (work / "errors").read_bytes())
     print(f"PASS BOOT {phase}: UEFI FEDORA_OSTREE INSTALLED_EXT4 ENFORCING DUSK_INTEGRITY "
-          f"APP_LABELS WORKBENCH_CLI " + ("WORKBENCH_OFFLINE TRIAL_OFFLINE " if phase == 2 else "") +
+          f"APP_LABELS WORKBENCH_CLI " + ("WORKBENCH_OFFLINE TRIAL_OFFLINE TODAY_OFFLINE " if phase == 2 else "") +
           f"{evidence[1]} GUEST_POWEROFF {int(time.monotonic()-before)}s", flush=True)
     return evidence[0]
 

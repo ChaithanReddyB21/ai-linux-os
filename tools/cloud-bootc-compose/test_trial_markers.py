@@ -1,4 +1,4 @@
-"""Offline host tests: both installed-boot proofs are required, never inferred."""
+"""Offline host tests: all installed-boot proofs are required, never inferred."""
 import base64
 import hashlib
 import unittest
@@ -13,7 +13,7 @@ COMMON = ("START NONADMIN UEFI FEDORA_OSTREE ENFORCING INSTALLED_EXT4 "
           "PINNED_BUILD DUSK_INTEGRITY APP_LABELS WORKBENCH_CLI").split()
 END = ["DISPLAY_MANAGER_UNCONFIRMED", "STILL_ENFORCING", "DONE"]
 FIRST = COMMON + ["WROTE_MARKER", "BOOT:" + PRIOR] + END
-SECOND = COMMON + ["WORKBENCH_OFFLINE", "TRIAL_OFFLINE", "RESTORED_MARKER",
+SECOND = COMMON + ["WORKBENCH_OFFLINE", "TRIAL_OFFLINE", "TODAY_OFFLINE", "RESTORED_MARKER",
                    "PRIOR:" + PRIOR, "BOOT:" + CURRENT] + END
 
 
@@ -35,7 +35,7 @@ class InstalledTrialMarkers(unittest.TestCase):
             data, = [s.partition("=")[2] for s in lines if s.startswith("StandardInputData=")]
             source = base64.b64decode(data, validate=True)
             compile(source, "<guest>", "exec")
-            for label in (b"WORKBENCH_OFFLINE", b"TRIAL_OFFLINE"):
+            for label in (b"WORKBENCH_OFFLINE", b"TRIAL_OFFLINE", b"TODAY_OFFLINE"):
                 self.assertEqual(label in source, phase == 2)
 
     def test_order_and_multiplicity(self):
@@ -64,6 +64,18 @@ class InstalledTrialMarkers(unittest.TestCase):
                 with self.assertRaisesRegex(boot.Failure, "^no verified TRIAL_OFFLINE$"):
                     boot.validate_markers(incomplete, NONCE, 2, PRIOR)
                 with self.assertRaisesRegex(boot.Failure, "^no verified TRIAL_OFFLINE$"):
+                    boot.expired_boot(None, incomplete, NONCE, 2, PRIOR)
+
+    def test_trial_does_not_prove_today(self):
+        line = serial(["TODAY_OFFLINE"])
+        for fake in ("", "TODAY_OFFLINE\n", "PASS INSTALLED TODAY ROUTINE RESTART STALE_SKIP_REJECTED API_OFF\n",
+                     "guest: " + line, line.replace(NONCE, "b" * 32), line.replace(":2:", ":1:"),
+                     line.replace("_OFFLINE", "_OFFLINE PRIVATE"), line.replace("TODAY", "FAIL_TODAY")):
+            with self.subTest(fake=fake):
+                incomplete = serial(SECOND).replace(line, fake)
+                with self.assertRaisesRegex(boot.Failure, "^no verified TODAY_OFFLINE$"):
+                    boot.validate_markers(incomplete, NONCE, 2, PRIOR)
+                with self.assertRaisesRegex(boot.Failure, "^no verified TODAY_OFFLINE$"):
                     boot.expired_boot(None, incomplete, NONCE, 2, PRIOR)
 
     def test_no_cross_boot_substitution(self):
