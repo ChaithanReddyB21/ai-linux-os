@@ -232,6 +232,110 @@ if phase == 2:
     need(installed_workbench(state), "WORKBENCH_OFFLINE")
 
 '''
+# Run the installed Trial in a fresh, offline interpreter, not in the host.
+# A separate RuntimeDirectory avoids traversing DynamicUser's StateDirectory
+# symlink or weakening Trial's no-follow checks on any path component.
+TRIAL_CASE = r'''"""Run unprivileged on the installed, disposable VM; stdout is fixed labels only."""
+import os, secrets, subprocess, sys, tempfile
+from pathlib import Path
+
+PAYLOAD = "/usr/lib/ai-linux-os"
+# No shell, file paths, secrets or receipt contents are relayed to the runner.
+RECHECK = """
+import sys
+sys.path.insert(0,sys.argv[1])
+from aios.trial_receipts import verify_receipt
+report=verify_receipt(sys.argv[2],sys.argv[3],approved_output_root=sys.argv[4],key=sys.stdin.buffer.read(32))
+sys.exit(0 if report==dict(task_id=sys.argv[2],state=sys.argv[5],file_count=2) else 1)
+"""
+
+def check(ok):
+    if not ok:
+        raise RuntimeError
+
+def verify():
+    check(os.geteuid() != 0)
+    sys.path.insert(0,PAYLOAD)
+    from aios.trial import Trial, TrialError
+    from aios.trial_receipts import stage_receipt
+    from aios.usage import UsageLedger, BudgetError
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+        root=Path(tmp)
+        src, out, store=(root/name for name in ("in","out","store"))
+        for folder in (src,out,store):
+            folder.mkdir(mode=0o700)
+        db=root/"usage.sqlite3"
+        ledger=UsageLedger(db)
+        initial=ledger.summary()
+        check(initial["api_enabled"] is False and initial["spent_tokens"]==initial["held_tokens"]==initial["spent_micros"]==initial["held_micros"]==0)
+        try:
+            ledger.reserve("offline",input_tokens=1,max_output_tokens=1,input_micros_per_million=1,output_micros_per_million=1)
+        except BudgetError:
+            pass
+        else:
+            raise RuntimeError
+        for name in ("alpha","beta","excluded"):
+            (src/name).write_bytes(b"local")
+        live=Trial(src,out,["alpha","beta"])
+        ident=live.task_id
+        target=out/ident
+        check(live.preview()["total_bytes"]==10 and not target.exists())
+        try:
+            live.apply()
+        except TrialError:
+            pass
+        else:
+            raise RuntimeError
+        check(not target.exists())
+        live.apply(approved=True)
+        check({p.name for p in target.iterdir()}=={"alpha","beta"})
+        key=secrets.token_bytes(32)
+        record=stage_receipt(live, store, approved_output_root=out,key=key)
+        check(record==dict(state="recorded",task_id=ident,file_count=2))
+        for state in ("verified","conflict"):
+            if state=="conflict":
+                (target/"alpha").write_bytes(b"edits")
+            subprocess.run([sys.executable, "-I","-B","-c",RECHECK,PAYLOAD,ident,str(store),str(out),state],
+                           input=key,env={},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                           timeout=45,check=True)
+        undone=live.undo(approved=True)
+        check(undone["removed"]==["beta"] and undone["conflicts"]==["alpha"])
+        check((target/"alpha").read_bytes()==b"edits" and not (target/"beta").exists())
+        check(all((src/n).read_bytes()==b"local" for n in ("alpha","beta","excluded")))
+        check(initial==ledger.summary() and ledger.pending()==[] and not db.exists())
+if __name__ == "__main__":
+    try:
+        verify()
+    except Exception:
+        sys.exit("FAIL LOCAL_TRIAL_RECEIPTS")
+    print("PASS LOCAL_TRIAL_RECEIPTS CONFLICT_PRESERVED API_OFF")
+'''
+TRIAL_PROBE = "TRIAL_CASE = " + repr(TRIAL_CASE) + "\n" + r'''
+def installed_trial():
+    try:
+        require(os.geteuid() != 0)
+        runtime = Path("/run") / ("dusk-trial-" + nonce)
+        require(os.environ["RUNTIME_DIRECTORY"] == str(runtime))
+        require(runtime.resolve(strict=True) == runtime)
+        info = runtime.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+                and stat.S_IMODE(info.st_mode) == 0o700)
+        with tempfile.TemporaryDirectory(dir=runtime, prefix="case-") as tmp:
+            env = {"PATH": "/usr/bin:/bin", "HOME": tmp, "XDG_STATE_HOME": tmp,
+                   "TMPDIR": tmp, "LANG": "C.UTF-8", "TZ": "UTC"}
+            result = subprocess.run(
+                ["/usr/bin/python3", "-I", "-B", "-"], input=TRIAL_CASE.encode(),
+                cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                timeout=150)
+            return (result.returncode == 0 and result.stdout ==
+                    b"PASS LOCAL_TRIAL_RECEIPTS CONFLICT_PRESERVED API_OFF\n")
+    except Exception:
+        return False
+
+if phase == 2:
+    need(installed_trial(), "TRIAL_OFFLINE")
+
+'''
 PROBE_TAIL = r'''boot = str(uuid.UUID(P("/proc/sys/kernel/random/boot_id").read_text().strip()))
 marker = state / "proof"
 if phase == 1:
@@ -272,7 +376,9 @@ def need(ok, msg):
 
 def probe_unit(nonce, phase):
     need(re.fullmatch("[0-9a-f]{32}", nonce) and phase in (1, 2), "invalid challenge")
-    probe = PROBE_HEAD + (WORKBENCH_PROBE if phase == 2 else "") + PROBE_TAIL
+    runtime = ("RuntimeDirectory=dusk-trial-" + nonce + "\nRuntimeDirectoryMode=0700\n"
+               if phase == 2 else "")
+    probe = PROBE_HEAD + (WORKBENCH_PROBE + TRIAL_PROBE if phase == 2 else "") + PROBE_TAIL
     script = probe.replace("NONCE_HERE", nonce).replace("PHASE_HERE", str(phase))
     return """[Unit]
 Description=Dusk ephemeral installed disk probe
@@ -286,7 +392,7 @@ DynamicUser=yes
 User=dusk-check
 StateDirectory=dusk-check-%s
 StateDirectoryMode=0700
-ProtectSystem=strict
+%sProtectSystem=strict
 ProtectHome=yes
 PrivateNetwork=yes
 CapabilityBoundingSet=
@@ -297,7 +403,7 @@ StandardOutput=tty
 TTYPath=/dev/ttyS1
 StandardError=journal
 ExecStart=/usr/bin/python3 -I -B -
-""" % (nonce, base64.b64encode(script.encode()).decode())
+""" % (nonce, runtime, base64.b64encode(script.encode()).decode())
 
 
 def credential(name, value):
@@ -328,7 +434,8 @@ def validate_markers(serial, nonce, phase, prior):
     # Fixed non-private values only; never echo arbitrary guest or monitor text.
     expected = ["START", "NONADMIN", "UEFI", "FEDORA_OSTREE", "ENFORCING",
                 "INSTALLED_EXT4", "PINNED_BUILD", "DUSK_INTEGRITY", "APP_LABELS", "WORKBENCH_CLI"]
-    expected += ["WROTE_MARKER"] if phase == 1 else ["WORKBENCH_OFFLINE", "RESTORED_MARKER", "PRIOR:" + prior]
+    expected += (["WROTE_MARKER"] if phase == 1 else
+                 ["WORKBENCH_OFFLINE", "TRIAL_OFFLINE", "RESTORED_MARKER", "PRIOR:" + prior])
     for i, item in enumerate(expected):
         need(i < len(toks) and toks[i] == item, "no verified " + item.split(":")[0])
     tail = toks[len(expected):]
@@ -437,7 +544,7 @@ def start(work, accel, nonce, phase, prior):
     evidence = validate_markers(serial.read_text(encoding="ascii", errors="replace"), nonce, phase, prior)
     validate_shutdown((work / "monitor").read_bytes(), p.returncode, (work / "errors").read_bytes())
     print(f"PASS BOOT {phase}: UEFI FEDORA_OSTREE INSTALLED_EXT4 ENFORCING DUSK_INTEGRITY "
-          f"APP_LABELS WORKBENCH_CLI " + ("WORKBENCH_OFFLINE " if phase == 2 else "") +
+          f"APP_LABELS WORKBENCH_CLI " + ("WORKBENCH_OFFLINE TRIAL_OFFLINE " if phase == 2 else "") +
           f"{evidence[1]} GUEST_POWEROFF {int(time.monotonic()-before)}s", flush=True)
     return evidence[0]
 
