@@ -29,6 +29,13 @@ DIAGNOSTIC_STAGES = frozenset((
     "BETWEEN_BOOTS", "SECOND_BOOT", "SECOND_DEADLINE", "SECOND_RECEIPT", "CLEANUP",
 ))
 
+FIRST_PRESTART = frozenset((
+    "MONITOR_LIMIT", "MONITOR_UNKNOWN", "DISK_EVENT", "GUEST_EVENT", "MONITOR_ERROR",
+    "HOST_DIAGNOSTIC", "NO_RESUME", "STOPPED", "RESUMED_SERIAL_EMPTY", "RESUMED_SERIAL_DATA",
+))
+DIAGNOSTIC_STAGES |= frozenset("FIRST_DEADLINE_" + label for label in FIRST_PRESTART)
+
+
 def public_failure(progress):
     stage = progress.get("stage")
     return "BLOCKED ROUTINE_" + (stage if type(stage) is str and stage in DIAGNOSTIC_STAGES else "HOST")
@@ -113,6 +120,7 @@ def run_pair(boot, guest, disk, progress=None):
     # nonce, bounds, cold launches, QMP, shutdown, qemu-img and base integrity.
     original_args, original_start = boot.vm_args, boot.start
     original_expired = boot.expired_boot
+    original_prestart = boot.prestart_diagnostic
     seed = None
     completed = False
 
@@ -122,6 +130,14 @@ def run_pair(boot, guest, disk, progress=None):
         elif progress.get("stage") == "SECOND_BOOT":
             progress["stage"] = "SECOND_DEADLINE"
         return original_expired(*args, **kwargs)
+
+    def prestart_diagnostic(*args, **kwargs):
+        # Observe only the pinned stock missing-START classifier's fixed result.
+        label = original_prestart(*args, **kwargs)
+        if (progress.get("stage") == "FIRST_DEADLINE" and
+                type(label) is str and label in FIRST_PRESTART):
+            progress["stage"] = "FIRST_DEADLINE_" + label
+        return label
 
     def vm_args(accel, nonce, phase):
         args = original_args(accel, nonce, phase)
@@ -151,6 +167,7 @@ def run_pair(boot, guest, disk, progress=None):
         return boot_id
 
     boot.vm_args, boot.start, boot.expired_boot = vm_args, start, expired_boot
+    boot.prestart_diagnostic = prestart_diagnostic
     try:
         # Do not report a stock success when an extra receipt is missing.
         with contextlib.redirect_stdout(io.StringIO()):
@@ -158,6 +175,7 @@ def run_pair(boot, guest, disk, progress=None):
         require(completed)
     finally:
         boot.vm_args, boot.start, boot.expired_boot = original_args, original_start, original_expired
+        boot.prestart_diagnostic = original_prestart
 
 
 def stage_disk(root, checksum):
