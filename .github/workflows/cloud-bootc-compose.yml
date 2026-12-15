@@ -73,7 +73,7 @@ jobs:
           gate=PINNED_SOURCE
           work=$(mktemp -d "$RUNNER_TEMP/dusk.XXXXXXXX")
           cd "$work"
-          source_sha=90db1a3a4caee5c7fcdd3601c41d4d31a8abc2cf
+          source_sha=cd78cdd4f92e5929048ba9823bcadc721ed8599f
           git init -q src
           cd src
           timeout 90 git -c credential.helper= fetch --no-tags --depth=1 \
@@ -81,10 +81,10 @@ jobs:
           git checkout -q --detach "$source_sha"
           [[ "$(git rev-parse HEAD)" == "$source_sha" ]]
           git show "$GITHUB_SHA:tools/cloud-bootc-plan/validate.py" > "$work/validate.py"
-          echo '4e071edb6698079e37b87a1c0f23d6916a7dd96609d41a67f86a268995370acf  ../validate.py' | sha256sum --check --status
+          echo '1af072f36175367f0db8de312b614ce95027955c51961b9ced2e533b15ff8339  ../validate.py' | sha256sum --check --status
           base=quay.io/fedora/fedora-kinoite@sha256:4938777cbcbb604f23466f214fe9c89cac9efddd2157debb25a3d6206109968c
           [[ $(tr -d '\r' < os/Containerfile | awk '$1=="FROM" {print $2}') == "$base" ]]
-          tag=localhost/ai-linux-os:dev-63aac0329e4f058f
+          tag=localhost/ai-linux-os:dev-126024909469da1d
           [[ $(python3 -I -B os/build.py check | awk '{print $NF}') == "$tag" ]]
           gate=PLAN_TAG_PREFLIGHT
           python3 -I -B -c 'import runpy,sys; sys.exit(0 if runpy.run_path(sys.argv[1]).get("TAG") == sys.argv[2] else 1)' "$work/validate.py" "$tag" 3>&-
@@ -93,18 +93,35 @@ jobs:
 
           gate=BOOT_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/boot.py" > "$work/boot.py"
-          echo '576982548c9e0ad48d089da5bc27844534ada48d9f166e760636721b6a0e9ec6  ../boot.py' | sha256sum --check --status
+          echo 'fc575c98dd27b97082a7dcc4286c44bf9191df6c3672cd756afff389bfa137f5  ../boot.py' | sha256sum --check --status
           [[ -r /usr/share/OVMF/OVMF_CODE_4M.fd && -r /usr/share/OVMF/OVMF_VARS_4M.fd ]]
           echo 'PASS PINNED_BOOT_CHECK' >&3
           gate=ROUTINE_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/routine_pair.py" > "$work/routine_pair.py"
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/routine_guest.py.in" > "$work/routine_guest.py.in"
           printf '%s\n' \
-            'c50b09bafe45f506c5d6be68fdd355f0c068988f3c1c5275a970b8d4aeddf4a3  ../routine_pair.py' \
-            '41fa6bbbea50cf0ccdeccc79553e80cf020746f63f5c759d242df8d729a9b134  ../routine_guest.py.in' | sha256sum --check --status
+            'e4d31def509d610c1ba5b345c49735bd85f1ee119a4afb87909667d340dff69a  ../routine_pair.py' \
+            'a2ca328f6498d54ae5f6480e65910afb79e82b608a815f28d7ae4e7a6d129160  ../routine_guest.py.in' | sha256sum --check --status
           [[ "$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" \
-            /usr/bin/python3 -I -B "$work/routine_pair.py" --preflight 3>&-)" == 'PASS STATIC_ROUTINE_PAYLOAD 20622 55106 NO_VM' ]]
+            /usr/bin/python3 -I -B "$work/routine_pair.py" --preflight 3>&-)" == 'PASS STATIC_ROUTINE_PAYLOAD 20938 55422 NO_VM' ]]
           echo 'PASS PINNED_ROUTINE_PREFLIGHT' >&3
+          gate=TIMER_HELPERS_SOURCE
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_overlay.py" > "$work/timer_overlay.py"
+          echo 'd7d5fd93a29c761d14b6eda8864092183eea581a68616aea83f3da3e23ec4245  ../timer_overlay.py' | sha256sum --check --status
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_login_ready.py.in" > "$work/timer_login_ready.py.in"
+          echo 'eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  ../timer_login_ready.py.in' | sha256sum --check --status
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/guest_timer_probe.py" > "$work/guest_timer_probe.py"
+          echo 'fea921c343479007e2f5429ac6bd1d02971831e6b7ef468abfcc0ae54ba670a0  ../guest_timer_probe.py' | sha256sum --check --status
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_timer_overlay.py" > "$work/test_timer_overlay.py"
+          echo '95fc5405af687a2d2de2f6cc1d943db064717791868b076fa57e5e77988a8376  ../test_timer_overlay.py' | sha256sum --check --status
+          gate=TIMER_PAYLOAD_PREFLIGHT
+          shape=$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -I -B "$work/timer_overlay.py" --preflight 3>&-)
+          [[ "$shape" =~ ^PASS[[:space:]]STATIC_TIMER_OVERLAY[[:space:]]([1-9][0-9]{0,4})[[:space:]]NO_VM$ ]]
+          [[ "${BASH_REMATCH[1]}" -le 57343 ]]
+          echo 'PASS PINNED_TIMER_PAYLOAD_PREFLIGHT' >&3
+          gate=TIMER_OVERLAY_REGRESSION
+          timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -I -B -c 'import runpy,sys; p=sys.argv[1]; sys.path.insert(0,p); sys.argv=["test_timer_overlay.py"]; runpy.run_path(p+"/test_timer_overlay.py",run_name="__main__")' "$work" 3>&-
+          echo 'PASS TIMER_OVERLAY_REGRESSION' >&3
           gate=BOOT_TIMEOUT_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_boot_timeout.py" > "$work/test_boot_timeout.py"
           echo '1aca954bb6c5b0bf52b9b5306f15e3cab09e6e6abc79809f5d113b55ef248ca6  ../test_boot_timeout.py' | sha256sum --check --status
@@ -112,12 +129,12 @@ jobs:
           echo 'PASS BOOT_TIMEOUT_REGRESSION' >&3
           gate=TRIAL_MARKER_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_trial_markers.py" > "$work/test_trial_markers.py"
-          echo 'f1aa1abaa7667204a349e7588afa56d160dc3aa24a846228673a8cafa6127576  ../test_trial_markers.py' | sha256sum --check --status
+          echo 'fd9466b3dd756203387958e313509f145a9b1e7612fdd21de20a90cf488e9323  ../test_trial_markers.py' | sha256sum --check --status
           timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_trial_markers.py"
           echo 'PASS TRIAL_MARKER_REGRESSION' >&3
           gate=PLASMA_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/plasma.py" > "$work/plasma.py"
-          echo 'e23c9cd20e0aac53f9293875a549d322b75d4231c239366ee5e57becdb169ef7  ../plasma.py' | sha256sum --check --status
+          echo '111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697  ../plasma.py' | sha256sum --check --status
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=PLASMA_OBSERVER_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_observer.py" > "$work/test_observer.py"
@@ -152,7 +169,7 @@ jobs:
           work="$RUNNER_TEMP/$DUSK_STAGE"
           [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
           [[ "$(realpath -e "$work")" == "$work" ]]
-          source_sha=90db1a3a4caee5c7fcdd3601c41d4d31a8abc2cf
+          source_sha=cd78cdd4f92e5929048ba9823bcadc721ed8599f
           cd "$work/src"
           [[ "$(git rev-parse HEAD)" == "$source_sha" ]]
           changes=$(git status --porcelain --untracked-files=all)
@@ -167,7 +184,7 @@ jobs:
             kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
             [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
           }
-          tag=localhost/ai-linux-os:dev-63aac0329e4f058f
+          tag=localhost/ai-linux-os:dev-126024909469da1d
           gate=SOURCE_OCI_HOST
           timeout -k 5s 30s env PATH=/usr/bin:/bin /usr/bin/python3 -I -B os/build.py image --dry-run 3>&-
           echo 'PASS SOURCE_OCI_HOST' >&3
@@ -235,7 +252,7 @@ jobs:
           [[ "$DUSK_IMAGE" =~ ^[a-f0-9]{64}$ ]]
           iid="$DUSK_IMAGE"
           [[ -f "$work/validate.py" && ! -L "$work/validate.py" && -O "$work/validate.py" ]]
-          echo "4e071edb6698079e37b87a1c0f23d6916a7dd96609d41a67f86a268995370acf  $work/validate.py" | sha256sum --check --status
+          echo "1af072f36175367f0db8de312b614ce95027955c51961b9ced2e533b15ff8339  $work/validate.py" | sha256sum --check --status
           test -x /usr/bin/podman
           pod=(sudo -n /usr/bin/podman)
           store=/var/lib/containers/storage
@@ -246,7 +263,7 @@ jobs:
             kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
             [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
           }
-          tag=localhost/ai-linux-os:dev-63aac0329e4f058f
+          tag=localhost/ai-linux-os:dev-126024909469da1d
           inspect_id() {
             "${pod[@]}" image inspect "$1" | jq -er \
               '.[0] | select(.Architecture == "amd64" and .Os == "linux") |
@@ -308,7 +325,7 @@ jobs:
             kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
             [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
           }
-          tag=localhost/ai-linux-os:dev-63aac0329e4f058f
+          tag=localhost/ai-linux-os:dev-126024909469da1d
           inspect_id() {
             "${pod[@]}" image inspect "$1" | jq -er \
               '.[0] | select(.Architecture == "amd64" and .Os == "linux") |
@@ -382,7 +399,7 @@ jobs:
           [[ "$DUSK_IMAGE" =~ ^[a-f0-9]{64}$ ]]
           iid="$DUSK_IMAGE"
           [[ -f "$work/validate.py" && ! -L "$work/validate.py" && -O "$work/validate.py" ]]
-          echo "4e071edb6698079e37b87a1c0f23d6916a7dd96609d41a67f86a268995370acf  $work/validate.py" | sha256sum --check --status
+          echo "1af072f36175367f0db8de312b614ce95027955c51961b9ced2e533b15ff8339  $work/validate.py" | sha256sum --check --status
           gate=EXPORTED_FILE_SELECTION
           # Review exactly one pair of regular, independent, non-linked outputs.
           sudo -n python3 -I -B - "$work/out" "$(id -u)" >&3 <<'PY'
@@ -467,14 +484,14 @@ jobs:
           [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
           [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
           [[ -f "$work/boot.py" && ! -L "$work/boot.py" && -O "$work/boot.py" ]]
-          echo "576982548c9e0ad48d089da5bc27844534ada48d9f166e760636721b6a0e9ec6  $work/boot.py" | sha256sum --check --status
+          echo "fc575c98dd27b97082a7dcc4286c44bf9191df6c3672cd756afff389bfa137f5  $work/boot.py" | sha256sum --check --status
           gate=ROUTINE_PRIVATE_HANDOFF
           for helper in routine_pair.py routine_guest.py.in; do
             [[ -f "$work/$helper" && ! -L "$work/$helper" && -O "$work/$helper" ]]
           done
           printf '%s\n' \
-            "c50b09bafe45f506c5d6be68fdd355f0c068988f3c1c5275a970b8d4aeddf4a3  $work/routine_pair.py" \
-            "41fa6bbbea50cf0ccdeccc79553e80cf020746f63f5c759d242df8d729a9b134  $work/routine_guest.py.in" | sha256sum --check --status
+            "e4d31def509d610c1ba5b345c49735bd85f1ee119a4afb87909667d340dff69a  $work/routine_pair.py" \
+            "a2ca328f6498d54ae5f6480e65910afb79e82b608a815f28d7ae4e7a6d129160  $work/routine_guest.py.in" | sha256sum --check --status
           gate=BOOT_FREE_SPACE
           [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
           gate=PRIVATE_ROUTINE_TWO_COLD_BOOTS
@@ -515,8 +532,8 @@ jobs:
           for helper in boot.py plasma.py; do
             [[ -f "$work/$helper" && ! -L "$work/$helper" && -O "$work/$helper" ]]
           done
-          echo "576982548c9e0ad48d089da5bc27844534ada48d9f166e760636721b6a0e9ec6  $work/boot.py" | sha256sum --check --status
-          echo "e23c9cd20e0aac53f9293875a549d322b75d4231c239366ee5e57becdb169ef7  $work/plasma.py" | sha256sum --check --status
+          echo "fc575c98dd27b97082a7dcc4286c44bf9191df6c3672cd756afff389bfa137f5  $work/boot.py" | sha256sum --check --status
+          echo "111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697  $work/plasma.py" | sha256sum --check --status
           gate=PLASMA_FREE_SPACE
           [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
           home=$(mktemp -d "$work/plasma-home.XXXXXXXX")
@@ -548,3 +565,52 @@ jobs:
           [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
           echo 'PASS GRAPHITE_PLASMA_ACTIVE WAYLAND_STABLE BASE_UNCHANGED' >&3
           echo 'PASS DUSK_DOCK_LAUNCHER_IDENTITY' >&3
+      - name: Verify opted-in user timer with Workbench closed in separate offline boot
+        id: timer_vm
+        env:
+          HOSTING: ${{ runner.environment }}
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_DISK: ${{ steps.integrity.outputs.disk }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=TIMER_HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=TIMER_PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          disk="$work/out/dusk/dusk.qcow2"
+          [[ "$DUSK_DISK" =~ ^[a-f0-9]{64}$ ]]
+          [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
+          [[ -f "$work/boot.py" && ! -L "$work/boot.py" && -O "$work/boot.py" ]]
+          echo "fc575c98dd27b97082a7dcc4286c44bf9191df6c3672cd756afff389bfa137f5  $work/boot.py" | sha256sum --check --status
+          [[ -f "$work/plasma.py" && ! -L "$work/plasma.py" && -O "$work/plasma.py" ]]
+          echo "111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697  $work/plasma.py" | sha256sum --check --status
+          [[ -f "$work/timer_overlay.py" && ! -L "$work/timer_overlay.py" && -O "$work/timer_overlay.py" ]]
+          echo "d7d5fd93a29c761d14b6eda8864092183eea581a68616aea83f3da3e23ec4245  $work/timer_overlay.py" | sha256sum --check --status
+          [[ -f "$work/timer_login_ready.py.in" && ! -L "$work/timer_login_ready.py.in" && -O "$work/timer_login_ready.py.in" ]]
+          echo "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  $work/timer_login_ready.py.in" | sha256sum --check --status
+          [[ -f "$work/guest_timer_probe.py" && ! -L "$work/guest_timer_probe.py" && -O "$work/guest_timer_probe.py" ]]
+          echo "fea921c343479007e2f5429ac6bd1d02971831e6b7ef468abfcc0ae54ba670a0  $work/guest_timer_probe.py" | sha256sum --check --status
+          [[ -f "$work/test_timer_overlay.py" && ! -L "$work/test_timer_overlay.py" && -O "$work/test_timer_overlay.py" ]]
+          echo "95fc5405af687a2d2de2f6cc1d943db064717791868b076fa57e5e77988a8376  $work/test_timer_overlay.py" | sha256sum --check --status
+          home=$(mktemp -d "$work/timer-home.XXXXXXXX")
+          receipt=$(mktemp "$home/receipt.XXXXXXXX")
+          gate=DUSK_TIMER_VM
+          timeout -k 30s 1800s env -i PATH=/usr/bin:/bin HOME="$home" \
+            /usr/bin/python3 -I -B "$work/timer_overlay.py" --test-only "$work" "$DUSK_DISK" > "$receipt" 3>&-
+          gate=TIMER_RECEIPT
+          verdict='PASS PRIVATE_TIMER_TWO_EPOCHS DUE_ONCE OPTED_OUT GUEST_POWEROFF BASE_UNCHANGED'
+          [[ $(stat -c %s "$receipt") -eq $((${#verdict} + 1)) ]]
+          printf '%s\n' "$verdict" | cmp -s - "$receipt"
+          gate=TIMER_BASE_RECHECK
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          printf '%s\n' "$verdict" >&3

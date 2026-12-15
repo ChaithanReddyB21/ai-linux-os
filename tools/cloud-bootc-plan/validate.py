@@ -7,7 +7,7 @@ from pathlib import Path
 P = "org.osbuild."
 STORAGE = P + "containers-storage"
 CONTEXTS = "etc/selinux/targeted/contexts/files/file_contexts"
-TAG = "localhost/ai-linux-os:dev-63aac0329e4f058f"
+TAG = "localhost/ai-linux-os:dev-126024909469da1d"
 ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 
 

@@ -70,7 +70,7 @@ need(enforcing(), "ENFORCING")
 state = P(os.environ["STATE_DIRECTORY"])
 need(root_disk("/sysroot") and root_disk(str(state)), "INSTALLED_EXT4")
 manifest = P("/usr/lib/ai-linux-os/BUILD-INFO.json")
-need(digest(manifest).startswith("63aac0329e4f058f"), "PINNED_BUILD")
+need(digest(manifest).startswith("126024909469da1d"), "PINNED_BUILD")
 assets = json.loads(manifest.read_bytes())["sources"]
 paths = {
     "ai-linux-os": "/usr/bin/ai-linux-os",
@@ -78,6 +78,8 @@ paths = {
     "desktop/plasma/ai-linux-os-agent-desk.desktop": "/usr/share/applications/ai-linux-os-agent-desk.desktop",
     "desktop/plasma/layout.js": "/usr/share/ai-linux-os/dusk/layout.js",
     "desktop/plasma/Dusk.png": "/usr/share/ai-linux-os/dusk/Dusk.png",
+    "desktop/systemd/dusk-routine.service": "/usr/lib/systemd/user/dusk-routine.service",
+    "desktop/systemd/dusk-routine.timer": "/usr/lib/systemd/user/dusk-routine.timer",
 }
 for k in assets:
     if k.startswith("payload/"):
@@ -123,7 +125,7 @@ def check(state):
             and stat.S_IMODE(mode.st_mode) == 0o700)
     manifest = Path("/usr/lib/ai-linux-os/BUILD-INFO.json").read_bytes()
     require(hashlib.sha256(manifest).hexdigest() ==
-            "63aac0329e4f058fbe40b11c1f3af804746a8e24689938fa4147fc046d936829")
+            "126024909469da1de10dfbbf851900f7b9c56ee8087bfa72f26893144e40fbe9")
     digests = json.loads(manifest)["sources"]
     launcher = Path("/usr/bin/ai-linux-os")
     require(hashlib.sha256(launcher.read_bytes()).hexdigest() == digests["ai-linux-os"])
@@ -351,7 +353,7 @@ import subprocess
 import sys
 import tempfile
 
-BUILD = '63aac0329e4f058fbe40b11c1f3af804746a8e24689938fa4147fc046d936829'
+BUILD = '126024909469da1de10dfbbf851900f7b9c56ee8087bfa72f26893144e40fbe9'
 stage = "PRECHECK"
 
 
