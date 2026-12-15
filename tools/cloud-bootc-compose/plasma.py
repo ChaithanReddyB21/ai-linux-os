@@ -22,7 +22,7 @@ import time
 import types
 
 # Refuse to change the shared v3 host/guest trust contract accidentally.
-PIN = "b1324fe04cddb2d95360024d53dbc7b67afcb7b15dacc991241d3660bc1f9bb3"
+PIN = "576982548c9e0ad48d089da5bc27844534ada48d9f166e760636721b6a0e9ec6"
 source = Path(__file__).with_name("boot.py").read_bytes()
 if hashlib.sha256(source).hexdigest() != PIN:
     sys.exit("FAIL PINNED_BOOT_HELPER")
@@ -58,7 +58,7 @@ check(P("/sys/firmware/efi").is_dir() and platform.freedesktop_os_release()["ID"
       and P("/run/ostree-booted").exists(), "UEFI_OSTREE")
 check(secure(), "ENFORCING")
 info = P("/usr/lib/ai-linux-os/BUILD-INFO.json")
-check(info.is_file() and hashlib.sha256(info.read_bytes()).hexdigest().startswith("55aec61e1b1405d7")
+check(info.is_file() and hashlib.sha256(info.read_bytes()).hexdigest().startswith("63aac0329e4f058f")
       and P("/usr/bin/ai-linux-os").is_file(), "DUSK")
 check(P("/usr/bin/plasmalogin").is_file() and
       P("/usr/share/wayland-sessions/plasma.desktop").is_file(), "PLM_PRESENT")
@@ -117,6 +117,25 @@ def seed_dusk():
         return data
     layout = asset("layout.js", "5dc396dacb5e14535628484b05c924c294207c0b0e03c71c64217626612cc137")
     asset("Dusk.png", "67c79b6d472f92334e5b2b096d249868726c2b6cc3ae09e3a23bc409ffdb49d9")
+    # Pin normalized image-builder bytes, not the checkout or a theme alias.
+    # A successful session must still match the registered desktop entry below.
+    for filename, size, digest in (
+        ("/usr/share/applications/ai-linux-os-agent-desk.desktop", 364,
+         "b0f94ae7e7ce12381a64b2ac1832b02573417c05fdfed87a5396f5fdfaf2462e"),
+        ("/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg", 243,
+         "25c959f86ff1a910390dce0fd70809906ad8f10cc28fb5893ca9fcfbc3ce7990"),
+    ):
+        installed = P(filename)
+        st = installed.lstat()
+        guard(stat.S_ISREG(st.st_mode) and st.st_uid == 0
+              and not (st.st_mode & 0o022) and st.st_size == size)
+        guard(hashlib.sha256(installed.read_bytes()).hexdigest() == digest)
+    # Refuse a same-ID override in the normal guest application/command locations.
+    for directory in (home / ".local/share/applications",
+                      home / ".local/share/flatpak/exports/share/applications",
+                      P("/usr/local/share/applications"), P("/var/lib/flatpak/exports/share/applications"),
+                      P("/usr/local/bin"), P("/usr/bin")):
+        guard(not os.path.lexists(directory / "ai-linux-os-agent-desk.desktop"))
     end = b'})("preview");\n'
     guard(layout.endswith(end) and layout.count(end) == 1)
     apply = layout[:-len(end)] + b'})("apply");\n'
@@ -233,7 +252,7 @@ emit("FIXTURE_READY")
 # Observe from the test account, not from a shell pretending to be a login.
 PROBES = ("USER_SESSION", "LOCAL_SEAT", "PLM_SERVICE", "RUNTIME", "WAYLAND_SOCKET",
           "SESSION_BUS", "KWIN", "SHELL", "KWIN_OUTPUT", "SHELL_LAYOUT", "DUSK_PANELS", "DUSK_WALLPAPER",
-          "DUSK_THEME", "WELCOME_ABSENT", "REPEATED_SESSION")
+          "DUSK_THEME", "DUSK_DOCK_IDENTITY", "WELCOME_ABSENT", "REPEATED_SESSION")
 SEAT_MISMATCHES = ("USER", "NAME", "TYPE", "CLASS", "SEAT", "ACTIVE", "REMOTE", "STATE",
                    "LOCKEDHINT", "LOCKED", "MISSING", "UNKNOWN")
 UNIT_STATES = ("ACTIVE", "INACTIVE", "FAILED", "MISSING", "MASKED", "PENDING", "UNKNOWN")
@@ -377,6 +396,48 @@ DUSK_WALLPAPER_QUERY = """
 # Plasma 6.8 exposes the shell's Plasma::Theme::themeName() via "theme".
 # Read the runtime name, not plasmarc. This does not establish pixel colours.
 DUSK_THEME_QUERY = 'print(typeof theme === "string" && theme === "breeze-dark" ? "READY" : "WAIT");'
+# Read the live applet config (not task pixels). Applet::readConfig chooses
+# KConfig's conversion from the default type. [] can yield a Qt sequence,
+# not a JS Array; use "" for the canonical raw QString, with no coercion.
+DUSK_DOCK_QUERY = """
+(function () {
+    if (screenCount !== 1) return print("WAIT");
+    var size = screenGeometry(0);
+    if (!size || !(size.width >= 800 && size.height >= 540)) return print("WAIT");
+    var id = "ai-linux-os-agent-desk.desktop";
+    if (applicationExists(id) !== true) return print("WAIT");
+    // A registered absolute KService entry may yield an empty path when Qt
+    // tries to locate it as relative. In that case rely on the installed pins
+    // and shadow checks instead; never accept a different returned path.
+    var found = applicationPath(id);
+    if (found !== "" && found !== "/usr/share/applications/" + id) return print("WAIT");
+    var desired = ["preferred://filemanager", "preferred://browser"];
+    function addIfPresent(name) {
+        if (applicationExists(name) === true) desired.push("applications:" + name);
+    }
+    addIfPresent("org.kde.konsole.desktop");
+    desired.push("applications:" + id);
+    if (size.width >= 1120) {
+        addIfPresent("org.kde.kate.desktop");
+        addIfPresent("org.kde.discover.desktop");
+    }
+    addIfPresent("systemsettings.desktop");
+
+    var ps = panels(), bottom = null;
+    for (var i = 0; i < ps.length; i++) {
+        var p = ps[i];
+        if (p.location === "bottom" && p.screen === 0) {
+            if (bottom || p.widgetIds.length !== 1) return print("WAIT");
+            bottom = p.widgetById(p.widgetIds[0]);
+            if (!bottom || bottom.type !== "org.kde.plasma.icontasks") return print("WAIT");
+        }
+    }
+    if (!bottom) return print("WAIT");
+    bottom.currentConfigGroup = ["General"];
+    var actual = bottom.readConfig("launchers", "");
+    print(typeof actual === "string" && actual === desired.join(",") ? "READY" : "WAIT");
+})();
+"""
 def dusk_query(script):
     return bus("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell",
                "evaluateScript", "s", script) == 's "READY"'
@@ -420,6 +481,8 @@ def ready():
         reached("DUSK_WALLPAPER")
         if not dusk_query(DUSK_THEME_QUERY): return None
         reached("DUSK_THEME")
+        if not dusk_query(DUSK_DOCK_QUERY): return None
+        reached("DUSK_DOCK_IDENTITY")
         if not no_welcome(): return None
         reached("WELCOME_ABSENT")
         return sid
@@ -515,13 +578,14 @@ for _ in range(4):
         check(False, "SESSION_STABLE")
 emit("SESSION_STABLE")
 emit("PLASMASHELL_THEME_BREEZE_DARK")
+emit("PLASMASHELL_DOCK_LAUNCHER_IDENTITY")
 print("DUSKDISPLAY:" + nonce + ":" + can_graphical() + ":" + drm_state(), flush=True)
 emit("DONE")
 '''
 STAGES = ("BEGIN","UEFI_OSTREE","ENFORCING","DUSK","PLM_PRESENT","FRESH_OVERLAY",
           "NEW_LOCKED_USER","FIXTURE_READY","OBSERVER_NONADMIN","PLM_LOCAL_WAYLAND",
           "KWIN_SHELL_ALIVE","STILL_ENFORCING","FRAME_READY","SESSION_STABLE",
-          "PLASMASHELL_THEME_BREEZE_DARK","DONE")
+          "PLASMASHELL_THEME_BREEZE_DARK","PLASMASHELL_DOCK_LAUNCHER_IDENTITY","DONE")
 
 
 def make_unit(nonce, setup):
@@ -550,6 +614,11 @@ def arguments(accel, nonce):
     args += base.credential("systemd.extra-unit.dusk-observe.service", make_unit(nonce, False))
     args += base.credential("systemd.unit-dropin.multi-user.target",
                             "[Unit]\nWants=dusk-fixture.service dusk-observe.service\n")
+    # Bound OEM strings, not just the subprocess argument vector length.
+    prefix = "type=11,value="
+    values = [args[i+1] for i, word in enumerate(args) if word == "-smbios"]
+    need(len(values) == 3 and all(v.startswith(prefix) and v.isascii() for v in values), "FIRMWARE_SIZE")
+    need(6 + sum(len(v)-len(prefix)+1 for v in values) <= 65535-8192, "FIRMWARE_SIZE")
     return args
 
 
@@ -808,6 +877,7 @@ def verify(disk, output=None):
         need(base.digest(output)==checksum, "FRAME_COPY")
     print("PASS PLM_KIOSK_WAYLAND KWIN_SHELL ENFORCING SESSION_STABLE")
     print("PASS PLASMASHELL_THEME_BREEZE_DARK")
+    print("PASS PLASMASHELL_DOCK_LAUNCHER_IDENTITY")
     print(f"PASS QMP_FRAME {w}x{h} SHA256 {checksum}")
 
 

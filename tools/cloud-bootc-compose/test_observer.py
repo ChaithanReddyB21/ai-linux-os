@@ -21,7 +21,9 @@ class Observer(unittest.TestCase):
         from unittest.mock import patch
         src = p.SETUP[p.SETUP.index("def seed_dusk():"):p.SETUP.index("# Fedora Plasma Welcome")]
         self.assertLess(p.SETUP.index('"NEW_LOCKED_USER"'), p.SETUP.index(src))
-        for case in ("fresh", "existing", "dangling", "wrong_user", "missing", "unsafe"):
+        for case in ("fresh", "existing", "dangling", "wrong_user", "missing", "unsafe",
+                     "wrong_desktop", "wrong_icon", "linked_icon", "unsafe_desktop",
+                     "hardlinked_icon", "shadow_desktop"):
             with self.subTest(case=case), TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 home = root / "home/duskkiosk"
@@ -51,6 +53,27 @@ class Observer(unittest.TestCase):
                     adapted, count = re.subn(r'(asset\("' + re.escape(name) + r'", ")[0-9a-f]{64}',
                                               r'\g<1>' + hashlib.sha256(raw).hexdigest(), adapted)
                     self.assertEqual(count, 1)
+                for loc, sample, digest, bad in (
+                    ("usr/share/applications/ai-linux-os-agent-desk.desktop", b"d" * 364,
+                     "b0f94ae7e7ce12381a64b2ac1832b02573417c05fdfed87a5396f5fdfaf2462e", "wrong_desktop"),
+                    ("usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg", b"i" * 243,
+                     "25c959f86ff1a910390dce0fd70809906ad8f10cc28fb5893ca9fcfbc3ce7990", "wrong_icon"),
+                ):
+                    installed = root / loc
+                    installed.parent.mkdir(parents=True)
+                    installed.write_bytes(sample if case != bad else b"x" * len(sample))
+                    adapted = adapted.replace(digest, hashlib.sha256(sample).hexdigest(), 1)
+                    if case == "linked_icon" and bad == "wrong_icon":
+                        target = installed.rename(installed.with_name("other.svg"))
+                        installed.symlink_to(target)
+                    if case == "unsafe_desktop" and bad == "wrong_desktop":
+                        installed.chmod(0o666)
+                    if case == "hardlinked_icon" and bad == "wrong_icon":
+                        (installed.parent / "duplicate.svg").hardlink_to(installed)
+                if case == "shadow_desktop":
+                    shadow = home / ".local/share/applications/ai-linux-os-agent-desk.desktop"
+                    shadow.parent.mkdir(parents=True)
+                    shadow.write_bytes(b"local override")
                 old_stat = Path.stat
                 def stat_as_guest(path, *args, **kwargs):
                     st = old_stat(path, *args, **kwargs)
@@ -70,7 +93,7 @@ class Observer(unittest.TestCase):
                           read=lambda *args: calls.append(args),
                           user="other" if case == "wrong_user" else "duskkiosk")
                 with patch.object(Path, "stat", stat_as_guest):
-                    if case == "fresh":
+                    if case in ("fresh", "hardlinked_icon"):
                         exec(compile(adapted, "<dusk>", "exec"), ns)
                         self.assertEqual(rc.read_bytes(), b"[Theme]\nname=breeze-dark\n")
                         self.assertEqual(stat.S_IMODE(rc.stat().st_mode), 0o600)
@@ -82,7 +105,10 @@ class Observer(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(p.Failure, "^DUSK_LAYOUT$"):
                             exec(compile(adapted, "<dusk>", "exec"), ns)
-                        self.assertFalse((home / ".local").exists())
+                        if case != "shadow_desktop":
+                            self.assertFalse((home / ".local").exists())
+                        else:
+                            self.assertEqual(shadow.read_bytes(), b"local override")
                         self.assertEqual(calls, [])
                         if case == "existing":
                             self.assertEqual(rc.read_bytes(), b"[Theme]\nname=original\n")
@@ -245,6 +271,7 @@ class Observer(unittest.TestCase):
         ns['has_output'] = lambda: failure != 'KWIN_OUTPUT'
         ns['shell_layout'] = lambda: failure != 'SHELL_LAYOUT'
         queries = {ns[k + '_QUERY']: k for k in ('DUSK_PANELS', 'DUSK_WALLPAPER', 'DUSK_THEME')}
+        queries[ns['DUSK_DOCK_QUERY']] = 'DUSK_DOCK_IDENTITY'
         ns['dusk_query'] = lambda script: failure != queries[script]
         result = io.StringIO()
         with contextlib.redirect_stdout(result):
@@ -359,7 +386,8 @@ class Observer(unittest.TestCase):
         self.assertIn('readConfig("Image", "")', ns['DUSK_WALLPAPER_QUERY'])
         self.assertEqual(ns['DUSK_THEME_QUERY'],
                          'print(typeof theme === "string" && theme === "breeze-dark" ? "READY" : "WAIT");')
-        for key in ('DUSK_PANELS_QUERY', 'DUSK_WALLPAPER_QUERY', 'DUSK_THEME_QUERY'):
+        self.assertIn('readConfig("launchers", "")', ns['DUSK_DOCK_QUERY'])
+        for key in ('DUSK_PANELS_QUERY', 'DUSK_WALLPAPER_QUERY', 'DUSK_THEME_QUERY', 'DUSK_DOCK_QUERY'):
             script = ns[key]
             for write in ('writeConfig(', 'remove(', 'addWidget(', 'new Panel('):
                 self.assertNotIn(write, script)
@@ -368,17 +396,19 @@ class Observer(unittest.TestCase):
             reply = 's "READY"'
             self.assertTrue(ns['dusk_query'](script))
 
-    def test_theme_marker_requires_stable_session_not_a_diagnostic(self):
-        key = "PLASMASHELL_THEME_BREEZE_DARK"
-        self.assertEqual(p.STAGES[-3:], ("SESSION_STABLE", key, "DONE"))
-        prefix = serial("DUSKDESK", p.STAGES[:-2]) + serial("DUSKPROBE", p.PROBES)
-        for wrong in (b"", serial("DUSKDESK", [key], "a" * 32),
-                      serial("DUSKDESK", [key + " PRIVATE"])):
-            with self.assertRaisesRegex(p.Failure, "^NO_" + key + "$"):
-                p.markers(prefix + wrong + serial("DUSKDESK", ["DONE"]), NONCE, True)
-        for invalid in ([key, key, "DONE"], ["DONE", key]):
+    def test_graphite_markers_require_stable_session_not_a_diagnostic(self):
+        theme = "PLASMASHELL_THEME_BREEZE_DARK"
+        dock = "PLASMASHELL_DOCK_LAUNCHER_IDENTITY"
+        self.assertEqual(p.STAGES[-4:], ("SESSION_STABLE", theme, dock, "DONE"))
+        for key in (theme, dock):
+            before, after = p.STAGES[:p.STAGES.index(key)], p.STAGES[p.STAGES.index(key)+1:]
+            prefix = serial("DUSKDESK", before) + serial("DUSKPROBE", p.PROBES)
+            for wrong in (b"", serial("DUSKDESK", [key], "a" * 32),
+                          serial("DUSKDESK", [key + " PRIVATE"])):
+                with self.assertRaisesRegex(p.Failure, "^NO_" + key + "$"):
+                    p.markers(prefix + wrong + serial("DUSKDESK", after), NONCE, True)
             with self.assertRaises(p.Failure):
-                p.markers(prefix + serial("DUSKDESK", invalid), NONCE, True)
+                p.markers(prefix + serial("DUSKDESK", (key,key) + after), NONCE, True)
 
     def test_theme_loss_during_stability_never_emits_theme_marker(self):
         # Exercise the actual observer poll loop with synthetic session results.
@@ -401,6 +431,18 @@ class Observer(unittest.TestCase):
                     with self.assertRaisesRegex(p.Failure, "^SESSION_STABLE$"):
                         exec(compile(tail, '<poll>', 'exec'), ns)
                     self.assertNotIn("PLASMASHELL_THEME_BREEZE_DARK", events)
+                    self.assertNotIn("PLASMASHELL_DOCK_LAUNCHER_IDENTITY", events)
+
+    def test_type11_credentials_are_bounded(self):
+        from unittest.mock import patch
+        for accelerator in ("tcg", "kvm"):
+            args = p.arguments(accelerator, NONCE)
+            fields = [args[i+1] for i, arg in enumerate(args) if arg == "-smbios"]
+            self.assertEqual(len(fields), 3)
+            self.assertLessEqual(6 + sum(len(f)-len("type=11,value=")+1 for f in fields), 65535-8192)
+        with patch.object(p, "OBSERVE", "x" * 40000):
+            with self.assertRaisesRegex(p.Failure, "^FIRMWARE_SIZE$"):
+                p.arguments("tcg", NONCE)
 
     def test_login_client_and_loss(self):
         def read(cmd, op, *args):
