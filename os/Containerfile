@@ -1,6 +1,6 @@
 # Generated *context* only: run python3 os/build.py, not podman build .
-# Fedora Kinoite 45.20261214.0, linux/amd64. Refresh deliberately; see docs/BUILD-IMAGE.md.
-FROM quay.io/fedora/fedora-kinoite@sha256:447a48a902055630daa595912468d04172439470fcb0c6ecb3560c5f47a6496a
+# Fedora Kinoite 45.20261215.0, linux/amd64. Refresh deliberately; see docs/BUILD-IMAGE.md.
+FROM quay.io/fedora/fedora-kinoite@sha256:4938777cbcbb604f23466f214fe9c89cac9efddd2157debb25a3d6206109968c
 LABEL org.opencontainers.image.title="AI Linux OS - Workbench alpha" \
       org.opencontainers.image.description="Local development build based on Fedora Kinoite. Not an official Fedora image."
 

@@ -15,10 +15,10 @@ Run from the repository root. Substitute `python3` for `python` on Linux.
 
 ## 2. Pinned inputs and build contract
 
-The [Fedora Kinoite registry](https://quay.io/repository/fedora/fedora-kinoite?tab=tags) reported the following **2026-12-14** snapshot for tag 45:
+The [Fedora Kinoite registry](https://quay.io/repository/fedora/fedora-kinoite?tab=tags) reported the following **2026-12-15** snapshot for tag 45:
 
-- Version 45.20261214.0. Multi-platform index: `sha256:6f643008131e50b1262e71ad95a5cec1d8cbbd94b0e740ba51ff9d3583fa393d`.
-- Pinned linux/amd64 child: `sha256:447a48a902055630daa595912468d04172439470fcb0c6ecb3560c5f47a6496a` ([manifest](https://quay.io/api/v1/repository/fedora/fedora-kinoite/manifest/sha256:447a48a902055630daa595912468d04172439470fcb0c6ecb3560c5f47a6496a)). Registry labels: containers.bootc=1 and ostree.bootable=true. Reported packages include bootc 1.17.1, kernel 7.3.8, Plasma 6.8.4, Python 3.15.2, Firefox and tzdata. These are metadata checks, not boot evidence.
+- Version 45.20261215.0. Multi-platform index: `sha256:e06191b68f297de23bd051791a3ade419fc29ee69f36e539d9debf75d2f02bdc`.
+- Pinned linux/amd64 child: `sha256:4938777cbcbb604f23466f214fe9c89cac9efddd2157debb25a3d6206109968c` ([manifest](https://quay.io/api/v1/repository/fedora/fedora-kinoite/manifest/sha256:4938777cbcbb604f23466f214fe9c89cac9efddd2157debb25a3d6206109968c)). Registry labels: containers.bootc=1 and ostree.bootable=true. The manifest and config bytes match their digests. The previous base digest returned MANIFEST_UNKNOWN after the daily Fedora rotation. These are registry metadata checks for the isolated CI proof, not signature verification or boot evidence.
 
 The digest identifies exact input bytes; it does not authenticate the publisher. Refresh deliberately: verify the supported Fedora version, registry origin, signatures, amd64 digest and bootc labels first, update the FROM line, then rerun every gate. Never silently fall back to a rolling tag. There is no package-manager install step inside the derivative.
 
