@@ -42,6 +42,19 @@ class Fixture(unittest.TestCase):
         self.assertFalse(self.labels)
         move(x,x.KEYBOARD,4,22,0,0,16,0)
         self.assertEqual(self.labels,[f"DUSK-AGENT-UI:{NONCE}:READY"])
+    def test_focus_enter_requires_fresh_modifiers(self):
+        self.boot()
+        x=self.ui
+        move(x,x.FIRST_FRAME,0,99)
+        move(x,x.KEYBOARD,4,20,0,0,16,0)
+        self.assertFalse(self.labels)
+        move(x,x.KEYBOARD,1,21,x.SURFACE,0)
+        self.assertFalse(self.labels)
+        move(x,x.KEYBOARD,4,22,1,0,16,0)
+        self.assertFalse(self.labels)
+        move(x,x.KEYBOARD,4,23,0,0,16,0)
+        self.assertEqual(self.labels,[f"DUSK-AGENT-UI:{NONCE}:READY"])
+
     def test_replay(self):
         self.ready()
         x=self.ui

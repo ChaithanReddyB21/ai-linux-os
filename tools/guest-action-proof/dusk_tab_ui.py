@@ -205,6 +205,8 @@ class UI:
             check(len(body)==12)
             _, surface, keys_length = words(body,3)
             check(surface==self.SURFACE and keys_length==0 and not self.focus)
+            # Discard modifier state received without keyboard focus.
+            self.modifiers = False
             self.focus = True
         elif op == 2:
             _, surface = words(body,2)

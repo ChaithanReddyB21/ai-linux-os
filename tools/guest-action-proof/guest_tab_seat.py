@@ -21,7 +21,7 @@ from uuid import UUID
 P = Path
 USER = "duskkiosk"
 BUILD = "126024909469da1de10dfbbf851900f7b9c56ee8087bfa72f26893144e40fbe9"
-UI = "9bfb99204b1cb7f5692fa7c88f9ab8ae738f65fc096bdbb360aba3b573a8350b"
+UI = "cd7f31a4d455e6ff0c4814c57d4bd5241d34e123714548a6c5a12b2b2bd84f09"
 RUNDIR = P("/run/dusk-agent-fixture")
 WATCH_CGROUP = "/system.slice/dusk-agent-marker.service"
 UI_CGROUP = "/system.slice/dusk-agent-ui.service"
@@ -221,7 +221,7 @@ def launch(args, ui_bytes):
     bits=[line.split()[1] for line in P("/proc/self/status").read_text().splitlines()
           if line.startswith("CapEff:")]
     need(len(bits)==1 and int(bits[0],16)==0,"NONADMIN")
-    need(type(ui_bytes) is bytes and len(ui_bytes)==14557 and
+    need(type(ui_bytes) is bytes and len(ui_bytes)==14662 and
          hashlib.sha256(ui_bytes).hexdigest()==UI,"PINNED_FIXTURE")
     peer=active_peer(uid)
     directory_ok(RUNDIR)
