@@ -121,13 +121,13 @@ jobs:
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=TIMER_HELPERS_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_overlay.py" > "$work/timer_overlay.py"
-          echo 'b66c79e8625490a55bc161f60fe534307ab02c454d9f3bb731ba3ef2e618c893  ../timer_overlay.py' | sha256sum --check --status
+          echo '50d4bb415e16403c6b203738710d926860ebb83bbb38e4bfe10b7a381da650a8  ../timer_overlay.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_login_ready.py.in" > "$work/timer_login_ready.py.in"
           echo 'eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  ../timer_login_ready.py.in' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/guest_timer_probe.py" > "$work/guest_timer_probe.py"
           echo '953e953b93796c2821cdcb184f14c12b6636351da661027b348d3595fd93ff76  ../guest_timer_probe.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_timer_overlay.py" > "$work/test_timer_overlay.py"
-          echo '6a3d24c7d4f5b5c50a99f644b50b3f01fbd80a169034c6a10a5481cab3d2c23c  ../test_timer_overlay.py' | sha256sum --check --status
+          echo 'ae9ae1c6db9d8479ad1fbd715174d80a3130c49bca55d3eb5dc7ae09c0d3254b  ../test_timer_overlay.py' | sha256sum --check --status
           gate=TIMER_PAYLOAD_PREFLIGHT
           shape=$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -I -B "$work/timer_overlay.py" --preflight 3>&-)
           [[ "$shape" =~ ^PASS[[:space:]]STATIC_TIMER_OVERLAY[[:space:]]([1-9][0-9]{0,4})[[:space:]]NO_VM$ ]]
@@ -613,13 +613,13 @@ jobs:
           [[ -f "$work/plasma.py" && ! -L "$work/plasma.py" && -O "$work/plasma.py" ]]
           echo "111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697  $work/plasma.py" | sha256sum --check --status
           [[ -f "$work/timer_overlay.py" && ! -L "$work/timer_overlay.py" && -O "$work/timer_overlay.py" ]]
-          echo "b66c79e8625490a55bc161f60fe534307ab02c454d9f3bb731ba3ef2e618c893  $work/timer_overlay.py" | sha256sum --check --status
+          echo "50d4bb415e16403c6b203738710d926860ebb83bbb38e4bfe10b7a381da650a8  $work/timer_overlay.py" | sha256sum --check --status
           [[ -f "$work/timer_login_ready.py.in" && ! -L "$work/timer_login_ready.py.in" && -O "$work/timer_login_ready.py.in" ]]
           echo "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  $work/timer_login_ready.py.in" | sha256sum --check --status
           [[ -f "$work/guest_timer_probe.py" && ! -L "$work/guest_timer_probe.py" && -O "$work/guest_timer_probe.py" ]]
           echo "953e953b93796c2821cdcb184f14c12b6636351da661027b348d3595fd93ff76  $work/guest_timer_probe.py" | sha256sum --check --status
           [[ -f "$work/test_timer_overlay.py" && ! -L "$work/test_timer_overlay.py" && -O "$work/test_timer_overlay.py" ]]
-          echo "6a3d24c7d4f5b5c50a99f644b50b3f01fbd80a169034c6a10a5481cab3d2c23c  $work/test_timer_overlay.py" | sha256sum --check --status
+          echo "ae9ae1c6db9d8479ad1fbd715174d80a3130c49bca55d3eb5dc7ae09c0d3254b  $work/test_timer_overlay.py" | sha256sum --check --status
           home=$(mktemp -d "$work/timer-home.XXXXXXXX")
           receipt=$(mktemp "$home/receipt.XXXXXXXX")
           gate=DUSK_TIMER_VM
@@ -639,7 +639,10 @@ jobs:
           passed = b'PASS PRIVATE_TIMER_TWO_EPOCHS DUE_ONCE OPTED_OUT GUEST_POWEROFF BASE_UNCHANGED'
           codes = (b'HOST', b'BOOT_SETUP', b'WATCHER', b'USER_MANAGER', b'ADMISSION', b'SEED',
                    b'FIRST_EPOCH', b'SECOND_EPOCH', b'CLEANUP', b'QMP', b'DISK', b'MALFORMED',
-                   b'SERIAL_SETUP', b'SERIAL_WATCHER', b'SERIAL_PROBE', b'SERIAL_LIMIT', b'SERIAL_READ')
+                   b'SERIAL_SETUP', b'SERIAL_WATCHER', b'SERIAL_PROBE', b'SERIAL_LIMIT', b'SERIAL_READ',
+                   b'ADMISSION_UNIT_SHAPE', b'ADMISSION_UNIT_LINK', b'ADMISSION_PROPERTY_SHAPE',
+                   b'ADMISSION_TYPED_SHAPE', b'ADMISSION_DEFAULT_OFF', b'ADMISSION_WORKBENCH_OPEN',
+                   b'ADMISSION_QUERY_FAILED', b'ADMISSION_QUERY_TIMEOUT')
           if rc == 0 and got == passed + b'\n':
               print(passed.decode('ascii'))
           elif rc != 0:

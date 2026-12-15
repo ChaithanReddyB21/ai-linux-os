@@ -183,7 +183,7 @@ class Offline(unittest.TestCase):
         emit=lambda phase,reason: f"DUSK-TIMER-DIAG:{NONCE}:{phase}:{reason}".encode()
         reject=f"DUSK-PROBE:{NONCE}:REJECT".encode()
         for phase,reason,count,label in [
-            ("USER_MANAGER","USER_BUS",11,"USER_MANAGER"),("TIMER_ADMISSION","INSTALLED_UNIT_SHAPE",12,"ADMISSION"),
+            ("USER_MANAGER","USER_BUS",11,"USER_MANAGER"),("TIMER_ADMISSION","INSTALLED_UNIT_SHAPE",12,"ADMISSION_UNIT_SHAPE"),
             ("SEED","SEED_STATE",13,"SEED"),("FIRST_AUDIT","FIRST_TIMER_POST",14,"FIRST_EPOCH"),
             ("SECOND_EPOCH","TIMER_EDGE_MISSING",15,"SECOND_EPOCH"),
             ("CLEANUP","CLEAN_SQLITE_STATE",13,"CLEANUP"),("FINAL_IDENTITY","SAME_MANAGER_ENFORCING",17,"CLEANUP"),
@@ -199,6 +199,40 @@ class Offline(unittest.TestCase):
                 bad=b"\n".join(stages[:count]+extra)+b"\n"
                 with self.assertRaisesRegex(a.Rejected,"^SERIAL_PROBE$"):
                     a.markers(bad,NONCE)
+
+    def test_admission_detail_needs_exact_terminal_rejection(self):
+        stages = self.markers()
+        prefix = b"\n".join(stages[:12])+b"\n"
+        diag = f"DUSK-TIMER-DIAG:{NONCE}:TIMER_ADMISSION:".encode()
+        reject = f"DUSK-PROBE:{NONCE}:REJECT\n".encode()
+        cases = (
+            ("INSTALLED_UNIT_SHAPE", "ADMISSION_UNIT_SHAPE"),
+            ("TIMER_OWNS_SERVICE", "ADMISSION_UNIT_LINK"),
+            ("SYSTEMD_PROPERTIES", "ADMISSION_PROPERTY_SHAPE"),
+            ("TYPED_SYSTEMD_PROPERTIES", "ADMISSION_TYPED_SHAPE"),
+            ("OFF_BY_DEFAULT", "ADMISSION_DEFAULT_OFF"),
+            ("WORKBENCH_ACTIVE", "ADMISSION_WORKBENCH_OPEN"),
+            ("QUERY_FAILED", "ADMISSION_QUERY_FAILED"),
+            ("QUERY_TIMEOUT", "ADMISSION_QUERY_TIMEOUT"),
+        )
+        for reason,label in cases:
+            with self.subTest(reason=reason):
+                body = diag+reason.encode()+b"\n"
+                exact = prefix+body+reject
+                self.assertIn(label,a.LABELS)
+                with self.assertRaisesRegex(a.Rejected,"^"+label+"$"):
+                    a.markers(exact,NONCE)
+                with self.assertRaisesRegex(a.Rejected,"^ADMISSION$"):
+                    a.markers(exact+b"incomplete tail",NONCE)
+                for invalid in (prefix+body, prefix+body+reject[:-1],
+                                prefix+body+body+reject,
+                                exact.replace(b"TIMER_ADMISSION",b"PINNED_UNITS"),
+                                exact.replace(b"REJECT",b"REJECT EXTRA")):
+                    with self.assertRaisesRegex(a.Rejected,"^SERIAL_PROBE$"):
+                        a.markers(invalid,NONCE)
+        for ordinary in (prefix, prefix+reject, prefix+diag+b"INPUT_UNAVAILABLE\n"+reject):
+            with self.assertRaisesRegex(a.Rejected,"^ADMISSION$"):
+                a.markers(ordinary,NONCE)
 
     def test_wire_rejection_stages_are_distinct_and_never_pass(self):
         stages=self.markers()

@@ -38,9 +38,20 @@ TIMER_NAME = "dusk-routine-proof.service"
 WATCH = ("BEGIN", "READY")
 PROBE_BEGIN = "BEGIN"
 PROBE_DONE = "VERIFIED"
+ADMISSION_DETAIL = {
+    "INSTALLED_UNIT_SHAPE": "ADMISSION_UNIT_SHAPE",
+    "TIMER_OWNS_SERVICE": "ADMISSION_UNIT_LINK",
+    "SYSTEMD_PROPERTIES": "ADMISSION_PROPERTY_SHAPE",
+    "TYPED_SYSTEMD_PROPERTIES": "ADMISSION_TYPED_SHAPE",
+    "OFF_BY_DEFAULT": "ADMISSION_DEFAULT_OFF",
+    "WORKBENCH_ACTIVE": "ADMISSION_WORKBENCH_OPEN",
+    "QUERY_FAILED": "ADMISSION_QUERY_FAILED",
+    "QUERY_TIMEOUT": "ADMISSION_QUERY_TIMEOUT",
+}
 LABELS = frozenset(("HOST", "BOOT_SETUP", "WATCHER", "USER_MANAGER", "ADMISSION", "SEED",
                     "FIRST_EPOCH", "SECOND_EPOCH", "CLEANUP", "QMP", "DISK", "MALFORMED",
-                    "SERIAL_SETUP", "SERIAL_WATCHER", "SERIAL_PROBE", "SERIAL_LIMIT", "SERIAL_READ"))
+                    "SERIAL_SETUP", "SERIAL_WATCHER", "SERIAL_PROBE", "SERIAL_LIMIT", "SERIAL_READ")) \
+    | frozenset(ADMISSION_DETAIL.values())
 PREFIXES = (b"DUSKDESK:", b"DUSK-WATCH:", b"DUSK-PROBE:", b"DUSK-TIMER:", b"DUSK-TIMER-DIAG:")
 DIAG = {
     "LOGIN": "USER_MANAGER", "USER_MANAGER": "USER_MANAGER",
@@ -245,6 +256,9 @@ def transcript(data,nonce):
             # Use phase only if it agrees with the validated success prefix.
             m=re.fullmatch(rb"([A-Z_]{1,32}):([A-Z_]{1,64})",row[len(prefix):])
             if m and m[2].decode("ascii") in REASONS and DIAG.get(m[1].decode("ascii"))==phase:
+                # Only a complete, nonce-bound terminal rejection may refine admission.
+                if m[1]==b"TIMER_ADMISSION" and not tail:
+                    return ADMISSION_DETAIL.get(m[2].decode("ascii"),phase)
                 return phase
             # A guest cleanup error can occur during any armed phase. Keep
             # the prior public phase; do not relay the diagnostic string.
