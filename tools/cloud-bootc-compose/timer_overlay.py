@@ -21,7 +21,7 @@ PINS = {
     "boot.py": "fc575c98dd27b97082a7dcc4286c44bf9191df6c3672cd756afff389bfa137f5",
     "plasma.py": "111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697",
     "timer_login_ready.py.in": "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab",
-    "guest_timer_probe.py": "953e953b93796c2821cdcb184f14c12b6636351da661027b348d3595fd93ff76",
+    "guest_timer_probe.py": "d49c16e8b10f5d2f6a33e95998ed48b2939c71dfce9801b9b197a9382410d99a",
 }
 ASSETS = (
     "be312174712470cc3c3fc26ff150333656f9c73a72d8c733e455db9bcd48e39e",

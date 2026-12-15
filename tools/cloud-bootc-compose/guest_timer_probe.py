@@ -225,7 +225,11 @@ class Manager:
     def package_shape(self):
         for u in (TIMER,SERVICE):
             x = self.show(u,"LoadState","FragmentPath","DropInPaths")
-            need(x=={"LoadState":"loaded","FragmentPath":str(UNITS/u),"DropInPaths":""},
+            p=x.pop("DropInPaths")
+            d=UNITS/"service.d/10-timeout-abort.conf"
+            need(x=={"LoadState":"loaded","FragmentPath":str(UNITS/u)} and
+                 (not p or (u==SERVICE and p==str(d)==str(d.resolve()) and
+                 sha256(read(d,owner=0,bound=600)).hexdigest()=="65ada61f9dc2af8c0cf87c3c71fe0eea50a664c07d451cb478238aed64f1cf41")),
                  "INSTALLED_UNIT_SHAPE")
         need(self.show(TIMER,"Unit")=={"Unit":SERVICE}
              and self.show(SERVICE,"TriggeredBy","Type","Restart")=={
