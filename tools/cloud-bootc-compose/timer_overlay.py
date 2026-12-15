@@ -21,7 +21,7 @@ PINS = {
     "boot.py": "fc575c98dd27b97082a7dcc4286c44bf9191df6c3672cd756afff389bfa137f5",
     "plasma.py": "111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697",
     "timer_login_ready.py.in": "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab",
-    "guest_timer_probe.py": "5ca226305a0700af02027fb56054da599da3ea673dec4ee4dee345dd9273a297",
+    "guest_timer_probe.py": "e856eee38017ed6452a2cbd7b1617eb9b0590d9dd2842e7c1fe10a191e0a88ec",
 }
 ASSETS = (
     "be312174712470cc3c3fc26ff150333656f9c73a72d8c733e455db9bcd48e39e",
@@ -52,10 +52,27 @@ ADMISSION_DETAIL = {
     "QUERY_FAILED": "ADMISSION_QUERY_FAILED",
     "QUERY_TIMEOUT": "ADMISSION_QUERY_TIMEOUT",
 }
+CLEANUP_DETAIL = {
+    "CLEAN_REVOKE": "CLEANUP_REVOKE",
+    "CLEAN_DISABLE": "CLEANUP_DISABLE",
+    "CLEAN_STOP": "CLEANUP_STOP",
+    "CLEAN_TIMER": "CLEANUP_TIMER_STATE",
+    "CLEAN_SERVICE": "CLEANUP_SERVICE_STATE",
+    "CLEAN_TIMER_STAMP": "CLEANUP_STAMP_SHAPE",
+    "CLEAN_STAMP": "CLEANUP_STAMP_COMMAND",
+    "CLEAN_STAMP_LEFT": "CLEANUP_STAMP_REMAINS",
+    "CLEAN_EXTRA": "CLEANUP_EXTRA_STATE",
+    "CLEAN_SQLITE_STATE": "CLEANUP_DATABASE",
+    "CLEAN_PRIVATE_STATE": "CLEANUP_NOT_EMPTY",
+    "SYSTEMD_PROPERTIES": "CLEANUP_PROPERTY_SHAPE",
+    "QUERY_FAILED": "CLEANUP_QUERY_FAILED",
+    "QUERY_TIMEOUT": "CLEANUP_QUERY_TIMEOUT",
+    "INPUT_UNAVAILABLE": "CLEANUP_IO",
+}
 LABELS = frozenset(("HOST", "BOOT_SETUP", "WATCHER", "USER_MANAGER", "ADMISSION", "SEED",
                     "FIRST_EPOCH", "SECOND_EPOCH", "CLEANUP", "QMP", "DISK", "MALFORMED",
                     "SERIAL_SETUP", "SERIAL_WATCHER", "SERIAL_PROBE", "SERIAL_LIMIT", "SERIAL_READ")) \
-    | frozenset(ADMISSION_DETAIL.values())
+    | frozenset(ADMISSION_DETAIL.values()) | frozenset(CLEANUP_DETAIL.values()) | {"CLEANUP_IDENTITY"}
 PREFIXES = (b"DUSKDESK:", b"DUSK-WATCH:", b"DUSK-PROBE:", b"DUSK-TIMER:", b"DUSK-TIMER-DIAG:")
 DIAG = {
     "LOGIN": "USER_MANAGER", "USER_MANAGER": "USER_MANAGER",
@@ -260,13 +277,21 @@ def transcript(data,nonce):
         if i>=probe_i and row.startswith(prefix) and rows[j+1:]==[candidate(b"DUSK-PROBE:","REJECT")]:
             # Use phase only if it agrees with the validated success prefix.
             m=re.fullmatch(rb"([A-Z_]{1,32}):([A-Z_]{1,64})",row[len(prefix):])
+            if m and not tail:
+                # Cleanup can supersede a failed seed or tick. Never infer success.
+                if m[1]==b"CLEANUP" and probe_i+2<=i<=probe_i+5:
+                    reason=m[2].decode("ascii")
+                    early=("CLEAN_EXTRA","CLEAN_SQLITE_STATE","CLEAN_PRIVATE_STATE","INPUT_UNAVAILABLE")
+                    if reason in CLEANUP_DETAIL and (i>probe_i+2 or reason in early):
+                        return CLEANUP_DETAIL[reason]
+                if m[1]==b"FINAL_IDENTITY" and i==probe_i+6 and m[2].decode("ascii") in REASONS:
+                    return "CLEANUP_IDENTITY"
             if m and m[2].decode("ascii") in REASONS and DIAG.get(m[1].decode("ascii"))==phase:
                 # Only a complete, nonce-bound terminal rejection may refine admission.
                 if m[1]==b"TIMER_ADMISSION" and not tail:
                     return ADMISSION_DETAIL.get(m[2].decode("ascii"),phase)
                 return phase
-            # A guest cleanup error can occur during any armed phase. Keep
-            # the prior public phase; do not relay the diagnostic string.
+            # Fall back to the coarse grade without relaying diagnostic text.
             if m and m[1]==b"CLEANUP" and m[2].decode("ascii") in REASONS and i>=probe_i+2:
                 return "CLEANUP"
         return protocol_issue(i)

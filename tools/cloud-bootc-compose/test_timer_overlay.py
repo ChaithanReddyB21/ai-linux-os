@@ -189,7 +189,8 @@ class Offline(unittest.TestCase):
             ("ENABLE","TIMER_LINK_TRIGGERED_BY",14,"FIRST_EPOCH"),
             ("ENABLE","TIMED_UNIT_FAILED",14,"FIRST_EPOCH"),
             ("SECOND_EPOCH","TIMER_EDGE_MISSING",15,"SECOND_EPOCH"),
-            ("CLEANUP","CLEAN_SQLITE_STATE",13,"CLEANUP"),("FINAL_IDENTITY","SAME_MANAGER_ENFORCING",17,"CLEANUP"),
+            ("CLEANUP","CLEAN_SQLITE_STATE",13,"CLEANUP_DATABASE"),
+            ("FINAL_IDENTITY","SAME_MANAGER_ENFORCING",17,"CLEANUP_IDENTITY"),
         ]:
             msg=emit(phase,reason)
             body=b"\n".join(stages[:count]+[msg,reject])+b"\n"
@@ -240,6 +241,102 @@ class Offline(unittest.TestCase):
         for ordinary in (prefix, prefix+reject, prefix+diag+b"INPUT_UNAVAILABLE\n"+reject):
             with self.assertRaisesRegex(a.Rejected,"^ADMISSION$"):
                 a.markers(ordinary,NONCE)
+
+    def test_cleanup_detail_is_terminal_bounded_and_failure_only(self):
+        guest=self.pinned_guest()
+        stages=self.markers()
+        reject=f"DUSK-PROBE:{NONCE}:REJECT\n".encode()
+        diag=f"DUSK-TIMER-DIAG:{NONCE}:CLEANUP:".encode()
+        for reason,label in (
+            ("CLEAN_REVOKE","CLEANUP_REVOKE"),
+            ("CLEAN_DISABLE","CLEANUP_DISABLE"),
+            ("CLEAN_STOP","CLEANUP_STOP"),
+            ("CLEAN_TIMER","CLEANUP_TIMER_STATE"),
+            ("CLEAN_SERVICE","CLEANUP_SERVICE_STATE"),
+            ("CLEAN_TIMER_STAMP","CLEANUP_STAMP_SHAPE"),
+            ("CLEAN_STAMP","CLEANUP_STAMP_COMMAND"),
+            ("CLEAN_STAMP_LEFT","CLEANUP_STAMP_REMAINS"),
+            ("CLEAN_EXTRA","CLEANUP_EXTRA_STATE"),
+            ("CLEAN_SQLITE_STATE","CLEANUP_DATABASE"),
+            ("CLEAN_PRIVATE_STATE","CLEANUP_NOT_EMPTY"),
+            ("SYSTEMD_PROPERTIES","CLEANUP_PROPERTY_SHAPE"),
+            ("QUERY_FAILED","CLEANUP_QUERY_FAILED"),
+            ("QUERY_TIMEOUT","CLEANUP_QUERY_TIMEOUT"),
+            ("INPUT_UNAVAILABLE","CLEANUP_IO"),
+        ):
+            self.assertIn(reason,guest.DIAG_REASONS)
+            self.assertIn(label,a.LABELS)
+            for n in (14,15,16):
+                with self.subTest(reason=reason,n=n):
+                    prefix=b"\n".join(stages[:n])+b"\n"
+                    row=diag+reason.encode()+b"\n"
+                    exact=prefix+row+reject
+                    with self.assertRaisesRegex(a.Rejected,"^"+label+"$"):
+                        a.markers(exact,NONCE)
+                    for invalid in (prefix+row,prefix+row+row+reject,exact[:-1],
+                                    exact+b"tail",exact+reject,exact+stages[-1]+b"\n",
+                                    exact.replace(b"REJECT",b"REJECT EXTRA"),
+                                    exact.replace(row,diag+b"PRIVATE\n"),
+                                    exact.replace(row,row.replace(NONCE.encode(),b"c"*32)),
+                                    exact.replace(reject,reject.replace(NONCE.encode(),b"b"*32)),
+                                    b"\n".join(stages[:12])+b"\n"+row+reject,
+                                    b"\n".join(stages[:17])+b"\n"+row+reject):
+                        with self.assertRaises(a.Rejected) as caught:
+                            a.markers(invalid,NONCE)
+                        self.assertIn(caught.exception.args[0],("SERIAL_PROBE","CLEANUP"))
+        late=b"\n".join(stages[:17])+b"\n"
+        for tail in (late,late+reject,late+diag+b"CLEAN_TIMER\n"+reject):
+            self.assertEqual(a.transcript(tail,NONCE),"CLEANUP")
+        early=b"\n".join(stages[:13])+b"\n"
+        self.assertEqual(a.transcript(early+diag+b"CLEAN_DISABLE\n"+reject,NONCE),"SERIAL_PROBE")
+
+    def test_guest_cleanup_uses_real_order_with_synthetic_commands(self):
+        guest=self.pinned_guest()
+        timer,service=guest.TIMER,guest.SERVICE
+        commands=[["disable","--now",timer],["stop",service],["clean","--what=state",timer]]
+        for scenario,reason,count in (
+            ("ok",None,3),("disable","CLEAN_DISABLE",2),("stop","CLEAN_STOP",2),
+            ("both","CLEAN_STOP",2),("active","CLEAN_TIMER",2),("enabled","CLEAN_TIMER",2),
+            ("busy","CLEAN_SERVICE",2),("unsafe","CLEAN_TIMER_STAMP",2),
+            ("clean","CLEAN_STAMP",3),("left","CLEAN_STAMP_LEFT",3),("absent",None,2),
+        ):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                home=Path(tmp)
+                manager=guest.Manager((os.geteuid(),None,None,None,home,home))
+                stamp=manager.stamp=home/"stamp"
+                if scenario!="absent":
+                    stamp.touch()
+                if scenario=="unsafe":
+                    os.link(stamp,home/"alias")
+                calls=[]
+                def run(argv,env):
+                    self.assertIs(env,manager.env)
+                    self.assertEqual(argv[:2],["/usr/bin/systemctl","--user"])
+                    calls.append(argv[2:])
+                    if scenario=="both" or argv[2]==scenario:
+                        if argv[2]=="stop":
+                            raise subprocess.TimeoutExpired(["PRIVATE"],10)
+                        raise subprocess.CalledProcessError(1,["PRIVATE"])
+                    if argv[2]=="clean" and scenario!="left":
+                        stamp.unlink()
+                def show(unit,*keys):
+                    if unit==timer:
+                        self.assertEqual(keys,("ActiveState","UnitFileState"))
+                        return {"ActiveState":"active" if scenario=="active" else "inactive",
+                                "UnitFileState":"enabled" if scenario=="enabled" else "disabled"}
+                    self.assertEqual((unit,keys),(service,("ActiveState",)))
+                    return {"ActiveState":"active" if scenario=="busy" else "inactive"}
+                manager.show=show
+                with patch.object(guest,"cmd",side_effect=run):
+                    if reason:
+                        with self.assertRaises(guest.Blocked) as caught:
+                            manager.turn_off()
+                        self.assertEqual(guest.quiet_reason(caught.exception),reason)
+                        self.assertTrue(stamp.exists())
+                    else:
+                        manager.turn_off()
+                        self.assertFalse(stamp.exists())
+                self.assertEqual(calls,commands[:count])
 
     def test_wire_rejection_stages_are_distinct_and_never_pass(self):
         stages=self.markers()
@@ -330,7 +427,8 @@ class Offline(unittest.TestCase):
             ("live_blank","TIMER_LINK_TRIGGERED_BY"),("live_reverse","TIMER_LINK_TRIGGERED_BY"),
             ("live_forward","TIMER_LINK_TARGET"),("live_idle","TIMED_UNIT_FAILED"),
             ("live_disabled","TIMED_UNIT_FAILED"),("live_elapsed","TIMED_UNIT_FAILED"),("enable_error","QUERY_FAILED"),
-            ("cleanup_error","CLEAN_TIMER"),
+            ("cleanup_error","CLEAN_TIMER"),("revoke","CLEAN_REVOKE"),
+            ("extra","CLEAN_EXTRA"),("bad_db","CLEAN_SQLITE_STATE"),
         )
         timer,service = guest.TIMER,guest.SERVICE
         wall = guest.datetime(2026,1,1,0,6,tzinfo=guest.UTC)
@@ -360,7 +458,7 @@ class Offline(unittest.TestCase):
                         raise subprocess.CalledProcessError(1,["/synthetic/systemctl"])
                 def off():
                     nonlocal active
-                    self.assertFalse(consent.exists())
+                    self.assertEqual(consent.exists(),scenario=="revoke")
                     calls.append("disable")
                     if scenario=="cleanup_error":
                         raise guest.Blocked("CLEAN_TIMER")
@@ -403,6 +501,15 @@ class Offline(unittest.TestCase):
                     self.assertEqual(threshold,12_000_000)
                     self.assertTrue(consent.exists())
                     # Synthetic first tick happened during enable/link inspection.
+                    if previous:
+                        if scenario=="revoke":
+                            consent.unlink()
+                            consent.mkdir()
+                        elif scenario=="extra":
+                            (root/"extra").touch()
+                        elif scenario=="bad_db":
+                            db.unlink()
+                            db.mkdir()
                     waits.append(previous)
                     return 12_500_000 if not previous else 13_500_000
                 manager.show=show
@@ -422,9 +529,10 @@ class Offline(unittest.TestCase):
                         with self.assertRaises((guest.Blocked,subprocess.CalledProcessError)) as stopped:
                             exercise()
                         self.assertEqual(guest.quiet_reason(stopped.exception),reason)
-                self.assertFalse(consent.exists())
+                self.assertEqual(consent.exists(),scenario=="revoke")
                 self.assertEqual(active,scenario=="cleanup_error")
-                if scenario in ("ok","ok_running","cleanup_error"):
+                failed_cleanup=scenario in ("cleanup_error","revoke","extra","bad_db")
+                if failed_cleanup or scenario in ("ok","ok_running"):
                     self.assertEqual(waits,[0,12_500_000])
                 else:
                     self.assertFalse(waits)
@@ -435,7 +543,8 @@ class Offline(unittest.TestCase):
                 else:
                     self.assertEqual(calls[-1],"disable")
                     self.assertIn("CLEANUP",phases)
-                if scenario=="cleanup_error":
+                if failed_cleanup:
+                    self.assertTrue(db.exists())
                     self.assertEqual(phases[-1],"CLEANUP")
                 else:
                     self.assertFalse(list(root.iterdir()))

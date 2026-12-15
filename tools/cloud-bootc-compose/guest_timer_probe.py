@@ -26,24 +26,26 @@ CONSENT = "background-routines.enabled"
 DB = "routines.sqlite3"
 TITLE = "Synthetic Dusk timer verification"
 MAX_WAIT = 155
-DIAG_PHASES = frozenset((
-    "LOGIN USER_MANAGER NETWORK PINNED_UNITS MANAGER_BIND "
-    "TIMER_ADMISSION SEED CONSENT ENABLE FIRST_EPOCH "
-    "FIRST_AUDIT SECOND_EPOCH SECOND_AUDIT CLEANUP FINAL_IDENTITY "
-).split())
-DIAG_REASONS = frozenset((
-    "UNSAFE_INPUT CHANGED_INPUT COMMAND_OUTPUT SYSTEMD_PROPERTIES DISPOSABLE_USER "
-    "VM_ENFORCING NONADMIN BOOT_ID LOGIN_MARKER EXISTING_LOCAL_LOGIN "
-    "EXISTING_USER_MANAGER USER_BUS LOOPBACK_ONLY DISPOSABLE_HOME PINNED_USER_UNIT "
-    "REQUIRED_CONSENT EXPECTED_SCHEDULER QUIET_UNIT_ENTRY TYPED_SYSTEMD_PROPERTIES MANAGER_STATE_ENV "
-    "FRESH_TIMER_STAMP INSTALLED_UNIT_SHAPE TIMER_OWNS_SERVICE CLEAN_TIMER CLEAN_SERVICE "
-    "TIMER_LINK_TARGET TIMER_LINK_TRIGGERED_BY TIMER_LINK_TYPE TIMER_LINK_RESTART "
-    "CLEAN_TIMER_STAMP WORKBENCH_ACTIVE TIMED_UNIT_FAILED NOT_MINUTELY FRESH_PRIVATE_STATE "
-    "SQLITE_INTEGRITY OFF_BY_DEFAULT REALTIME_STEPPED SEED_UNIQUE SEED_STATE "
-    "FIRST_TIMER_POST SECOND_TIMER_DUPLICATE CLEAN_SQLITE_STATE CLEAN_PRIVATE_STATE PINNED_ROUTINE_STORE "
-    "INSTALLED_ROUTINE_STORE PRIVATE_HOME SAME_MANAGER_ENFORCING TIMER_EDGE_MISSING SERVICE_EXIT_MISSING "
-    "QUERY_TIMEOUT QUERY_FAILED INPUT_UNAVAILABLE INTERRUPTED UNCLASSIFIED "
-).split())
+CTL = ("/usr/bin/systemctl","--user")
+DIAG_PHASES = frozenset("""
+LOGIN USER_MANAGER NETWORK PINNED_UNITS MANAGER_BIND
+TIMER_ADMISSION SEED CONSENT ENABLE FIRST_EPOCH
+FIRST_AUDIT SECOND_EPOCH SECOND_AUDIT CLEANUP FINAL_IDENTITY
+""".split())
+DIAG_REASONS = frozenset("""
+UNSAFE_INPUT CHANGED_INPUT COMMAND_OUTPUT SYSTEMD_PROPERTIES DISPOSABLE_USER
+VM_ENFORCING NONADMIN BOOT_ID LOGIN_MARKER EXISTING_LOCAL_LOGIN
+EXISTING_USER_MANAGER USER_BUS LOOPBACK_ONLY DISPOSABLE_HOME PINNED_USER_UNIT
+REQUIRED_CONSENT EXPECTED_SCHEDULER QUIET_UNIT_ENTRY TYPED_SYSTEMD_PROPERTIES MANAGER_STATE_ENV
+FRESH_TIMER_STAMP INSTALLED_UNIT_SHAPE TIMER_OWNS_SERVICE CLEAN_TIMER CLEAN_SERVICE
+CLEAN_DISABLE CLEAN_STOP CLEAN_STAMP CLEAN_STAMP_LEFT CLEAN_EXTRA CLEAN_REVOKE
+TIMER_LINK_TARGET TIMER_LINK_TRIGGERED_BY TIMER_LINK_TYPE TIMER_LINK_RESTART
+CLEAN_TIMER_STAMP WORKBENCH_ACTIVE TIMED_UNIT_FAILED NOT_MINUTELY FRESH_PRIVATE_STATE
+SQLITE_INTEGRITY OFF_BY_DEFAULT REALTIME_STEPPED SEED_UNIQUE SEED_STATE
+FIRST_TIMER_POST SECOND_TIMER_DUPLICATE CLEAN_SQLITE_STATE CLEAN_PRIVATE_STATE PINNED_ROUTINE_STORE
+INSTALLED_ROUTINE_STORE PRIVATE_HOME SAME_MANAGER_ENFORCING TIMER_EDGE_MISSING SERVICE_EXIT_MISSING
+QUERY_TIMEOUT QUERY_FAILED INPUT_UNAVAILABLE INTERRUPTED UNCLASSIFIED
+""".split())
 
 
 def quiet_reason(exc):
@@ -188,7 +190,7 @@ class Manager:
                     "DBUS_SESSION_BUS_ADDRESS":"unix:path="+str(runtime/"bus")}
 
     def show(self, unit, *keys):
-        return query(["/usr/bin/systemctl","--user","show","--all",unit],keys,self.env)
+        return query([*CTL,"show","--all",unit],keys,self.env)
 
     def members(self, unit, interface, props):
         encoded = unit.replace("-","_2d").replace(".","_2e")
@@ -201,7 +203,7 @@ class Manager:
         return tuple(int(s.split()[1]) for s in rows)
 
     def state_dir(self):
-        text = cmd(["/usr/bin/systemctl","--user","show-environment"],self.env)
+        text = cmd([*CTL,"show-environment"],self.env)
         for key, suffix in (("XDG_STATE_HOME",".local/state"),
                             ("XDG_DATA_HOME",".local/share")):
             selected=[line.split("=",1)[1] for line in text.splitlines()
@@ -239,14 +241,18 @@ class Manager:
         need(service=={"TriggeredBy":link,"Type":"oneshot","Restart":"no"},"TIMER_OWNS_SERVICE")
 
     def turn_on(self):
-        # Timer only.
-        cmd(["/usr/bin/systemctl","--user","enable","--now",TIMER],self.env)
+        cmd([*CTL,"enable","--now",TIMER],self.env)
 
     def turn_off(self):
+        def run(reason,*args):
+            try:
+                cmd([*CTL,*args],self.env)
+            except subprocess.SubprocessError:
+                raise Blocked(reason) from None
         try:
-            cmd(["/usr/bin/systemctl","--user","disable","--now",TIMER],self.env)
+            run("CLEAN_DISABLE","disable","--now",TIMER)
         finally:
-            cmd(["/usr/bin/systemctl","--user","stop",SERVICE],self.env)
+            run("CLEAN_STOP","stop",SERVICE)
         need(self.show(TIMER,"ActiveState","UnitFileState")==
              {"ActiveState":"inactive","UnitFileState":"disabled"}, "CLEAN_TIMER")
         need(self.show(SERVICE,"ActiveState")=={"ActiveState":"inactive"}, "CLEAN_SERVICE")
@@ -254,8 +260,8 @@ class Manager:
             s=self.stamp.lstat()
             need(stat.S_ISREG(s.st_mode) and s.st_uid==self.uid and s.st_nlink==1,
                  "CLEAN_TIMER_STAMP")
-            cmd(["/usr/bin/systemctl","--user","clean","--what=state",TIMER],self.env)
-            need(not os.path.lexists(self.stamp),"CLEAN_TIMER_STAMP")
+            run("CLEAN_STAMP","clean","--what=state",TIMER)
+            need(not os.path.lexists(self.stamp),"CLEAN_STAMP_LEFT")
 
     def trigger(self):
         return self.members(TIMER,"Timer",["LastTriggerUSecMonotonic"])[0]
@@ -397,14 +403,15 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
         failed_phase=phase
         track("CLEANUP")
         if armed:
-            # Revoke even if the bus is failing.
+            # Revoke first.
             try:
                 consent.unlink()
+            except OSError:
+                raise Blocked("CLEAN_REVOKE") from None
             finally:
                 manager.turn_off()
-        # Block on extra files; discard the overlay, not the home.
         entries={p.name for p in state.iterdir()}
-        need(entries <= {DB}, "CLEAN_SQLITE_STATE")
+        need(entries <= {DB}, "CLEAN_EXTRA")
         if DB in entries:
             s=db.lstat()
             need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_uid==os.geteuid(),
