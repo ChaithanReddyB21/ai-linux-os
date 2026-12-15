@@ -105,6 +105,20 @@ jobs:
           [[ "$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" \
             /usr/bin/python3 -I -B "$work/routine_pair.py" --preflight 3>&-)" == 'PASS STATIC_ROUTINE_PAYLOAD 20938 55422 NO_VM' ]]
           echo 'PASS PINNED_ROUTINE_PREFLIGHT' >&3
+          gate=BOOT_TIMEOUT_REGRESSION
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_boot_timeout.py" > "$work/test_boot_timeout.py"
+          echo '1aca954bb6c5b0bf52b9b5306f15e3cab09e6e6abc79809f5d113b55ef248ca6  ../test_boot_timeout.py' | sha256sum --check --status
+          timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_boot_timeout.py"
+          echo 'PASS BOOT_TIMEOUT_REGRESSION' >&3
+          gate=TRIAL_MARKER_REGRESSION
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_trial_markers.py" > "$work/test_trial_markers.py"
+          echo 'fd9466b3dd756203387958e313509f145a9b1e7612fdd21de20a90cf488e9323  ../test_trial_markers.py' | sha256sum --check --status
+          timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_trial_markers.py"
+          echo 'PASS TRIAL_MARKER_REGRESSION' >&3
+          gate=PLASMA_CHECK_SOURCE
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/plasma.py" > "$work/plasma.py"
+          echo '111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697  ../plasma.py' | sha256sum --check --status
+          echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=TIMER_HELPERS_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_overlay.py" > "$work/timer_overlay.py"
           echo 'd7d5fd93a29c761d14b6eda8864092183eea581a68616aea83f3da3e23ec4245  ../timer_overlay.py' | sha256sum --check --status
@@ -122,20 +136,6 @@ jobs:
           gate=TIMER_OVERLAY_REGRESSION
           timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -I -B -c 'import runpy,sys; p=sys.argv[1]; sys.path.insert(0,p); sys.argv=["test_timer_overlay.py"]; runpy.run_path(p+"/test_timer_overlay.py",run_name="__main__")' "$work" 3>&-
           echo 'PASS TIMER_OVERLAY_REGRESSION' >&3
-          gate=BOOT_TIMEOUT_REGRESSION
-          git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_boot_timeout.py" > "$work/test_boot_timeout.py"
-          echo '1aca954bb6c5b0bf52b9b5306f15e3cab09e6e6abc79809f5d113b55ef248ca6  ../test_boot_timeout.py' | sha256sum --check --status
-          timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_boot_timeout.py"
-          echo 'PASS BOOT_TIMEOUT_REGRESSION' >&3
-          gate=TRIAL_MARKER_REGRESSION
-          git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_trial_markers.py" > "$work/test_trial_markers.py"
-          echo 'fd9466b3dd756203387958e313509f145a9b1e7612fdd21de20a90cf488e9323  ../test_trial_markers.py' | sha256sum --check --status
-          timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_trial_markers.py"
-          echo 'PASS TRIAL_MARKER_REGRESSION' >&3
-          gate=PLASMA_CHECK_SOURCE
-          git show "$GITHUB_SHA:tools/cloud-bootc-compose/plasma.py" > "$work/plasma.py"
-          echo '111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697  ../plasma.py' | sha256sum --check --status
-          echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=PLASMA_OBSERVER_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_observer.py" > "$work/test_observer.py"
           echo 'a52342bf75fbd4b22139d0bf33d0c1b5c3a1e0db5fa38173f33f5202edf4d95b  ../test_observer.py' | sha256sum --check --status
