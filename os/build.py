@@ -34,6 +34,7 @@ RECIPE = ("Containerfile", "ai-linux-os", "ai-linux-os.desktop")
 WALLPAPER = "desktop/plasma/Dusk.png"
 WALLPAPER_SHA256 = "67c79b6d472f92334e5b2b096d249868726c2b6cc3ae09e3a23bc409ffdb49d9"
 DESK_ENTRY = "desktop/plasma/ai-linux-os-agent-desk.desktop"
+APP_ICON = "/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg"
 EXTRAS = {
     DESK_ENTRY: "usr/share/applications/ai-linux-os-agent-desk.desktop",
     "desktop/plasma/layout.js": "usr/share/ai-linux-os/dusk/layout.js",
@@ -74,13 +75,14 @@ def sources() -> tuple[dict[str, bytes], str]:
     desktop = configparser.ConfigParser(interpolation=None)
     desktop.read_string(files["ai-linux-os.desktop"].decode())
     entry = desktop["Desktop Entry"]
-    if entry["Exec"] != "/usr/bin/ai-linux-os --open" or entry["Icon"] != "ai-linux-os":
+    if entry["Exec"] != "/usr/bin/ai-linux-os --open" or entry["Icon"] != APP_ICON:
         raise ValueError("KDE launcher and Workbench do not match")
     desk = configparser.ConfigParser(interpolation=None)
     desk.read_string(files[DESK_ENTRY].decode())
     desk_command = "/usr/bin/ai-linux-os --open-agent-desk"
     if (entry.get("Actions") != "AgentDesk;"
             or desktop["Desktop Action AgentDesk"]["Exec"] != desk_command
+            or desktop["Desktop Action AgentDesk"].get("Icon") != APP_ICON
             or desk["Desktop Entry"]["Exec"] != desk_command
             or desk["Desktop Entry"]["Icon"] != entry["Icon"]):
         raise ValueError("Agent Desk launchers do not match Workbench")

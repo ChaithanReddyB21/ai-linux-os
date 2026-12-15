@@ -1,3 +1,4 @@
+import configparser
 import hashlib
 import json
 from pathlib import Path
@@ -64,3 +65,13 @@ class LayerTest(unittest.TestCase):
             "usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg",
         })
         self.assertTrue(all(m.name.startswith("usr/") for m in layer))
+        icon = "/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg"
+        self.assertIn(f"COPY payload/ui/mark.svg {icon}", recipe)
+        self.assertEqual(layer.extractfile(icon[1:]).read(),
+                         layer.extractfile("usr/lib/ai-linux-os/ui/mark.svg").read())
+        for name, groups in (("ai-linux-os", ("Desktop Entry", "Desktop Action AgentDesk")),
+                             ("ai-linux-os-agent-desk", ("Desktop Entry",))):
+            entry = configparser.ConfigParser(interpolation=None)
+            entry.read_string(layer.extractfile(f"usr/share/applications/{name}.desktop").read().decode())
+            for group in groups:
+                self.assertEqual(entry[group]["Icon"], icon)

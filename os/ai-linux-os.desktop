@@ -3,7 +3,7 @@ Type=Application
 Name=AI Linux OS Workbench
 GenericName=Local task dashboard
 Comment=Show today's tasks and routines. Press Ctrl+C in the terminal to stop.
-Icon=ai-linux-os
+Icon=/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg
 TryExec=/usr/bin/ai-linux-os
 Exec=/usr/bin/ai-linux-os --open
 Terminal=true
@@ -15,4 +15,4 @@ Actions=AgentDesk;
 [Desktop Action AgentDesk]
 Name=Open Agent Desk status
 Exec=/usr/bin/ai-linux-os --open-agent-desk
-Icon=ai-linux-os
+Icon=/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg
