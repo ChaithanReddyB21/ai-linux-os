@@ -186,6 +186,8 @@ class Offline(unittest.TestCase):
         for phase,reason,count,label in [
             ("USER_MANAGER","USER_BUS",11,"USER_MANAGER"),("TIMER_ADMISSION","INSTALLED_UNIT_SHAPE",12,"ADMISSION_UNIT_SHAPE"),
             ("SEED","SEED_STATE",13,"SEED"),("FIRST_AUDIT","FIRST_TIMER_POST",14,"FIRST_EPOCH"),
+            ("ENABLE","TIMER_LINK_TRIGGERED_BY",14,"FIRST_EPOCH"),
+            ("ENABLE","TIMED_UNIT_FAILED",14,"FIRST_EPOCH"),
             ("SECOND_EPOCH","TIMER_EDGE_MISSING",15,"SECOND_EPOCH"),
             ("CLEANUP","CLEAN_SQLITE_STATE",13,"CLEANUP"),("FINAL_IDENTITY","SAME_MANAGER_ENFORCING",17,"CLEANUP"),
         ]:
@@ -252,47 +254,197 @@ class Offline(unittest.TestCase):
         r=subprocess.run([sys.executable,"-I","-B",str(Path(__file__).with_name("timer_overlay.py")),"INVALID"],capture_output=True,check=False)
         self.assertEqual((r.returncode,r.stdout,r.stderr),(1,b"BLOCKED TIMER_HOST\n",b""))
 
-    def test_guest_exact_relationships_without_loading_or_starting_units(self):
+    def pinned_guest(self):
         guest = types.ModuleType("_pinned_guest_timer_contract")
         with patch.dict(sys.modules,{guest.__name__:guest}):
             exec(compile(self.probe,"<pinned-timer-guest>","exec"),vars(guest))
+        return guest
+
+    def test_guest_exact_relationships_without_loading_or_starting_units(self):
+        guest = self.pinned_guest()
         manager = object.__new__(guest.Manager)
         timer,service = guest.TIMER,guest.SERVICE
+        live = {"Unit":service,"ActiveState":"active","UnitFileState":"enabled","SubState":"waiting"}
         baseline = {"TriggeredBy":timer,"Type":"oneshot","Restart":"no"}
+        blank = {**baseline,"TriggeredBy":""}
+        forward = {"Unit":service}
         shapes = ("LoadState","FragmentPath","DropInPaths")
-        setup = [(timer,shapes),(service,shapes),(timer,("Unit",))]
-        direct = (service,("TriggeredBy","Type","Restart"))
         rows = (
-            ({"Unit":service}, baseline, None, True),
-            ({"Unit":"other.service"}, baseline, "TIMER_LINK_TARGET", False),
-            ({"Unit":service,"Extra":""}, baseline, "TIMER_OWNS_SERVICE", False),
-            ({"Unit":service}, {**baseline,"TriggeredBy":""}, "TIMER_LINK_TRIGGERED_BY", True),
-            ({"Unit":service}, {**baseline,"TriggeredBy":timer+" other.timer","Type":"simple"}, "TIMER_LINK_TRIGGERED_BY", True),
-            ({"Unit":service}, {**baseline,"Type":"simple"}, "TIMER_LINK_TYPE", True),
-            ({"Unit":service}, {**baseline,"Restart":"always"}, "TIMER_LINK_RESTART", True),
-            ({"Unit":service}, {**baseline,"Extra":""}, "TIMER_OWNS_SERVICE", True),
-            ({"Unit":service}, None, "QUERY_FAILED", True),
+            (True, forward, baseline, None, True),
+            (True, forward, blank, None, True),
+            (True, {"Unit":"other.service"}, blank, "TIMER_LINK_TARGET", False),
+            (True, {**forward,"Extra":""}, blank, "TIMER_OWNS_SERVICE", False),
+            (True, forward, {**baseline,"TriggeredBy":" "}, "TIMER_LINK_TRIGGERED_BY", True),
+            (True, forward, {**baseline,"TriggeredBy":timer+" other.timer"}, "TIMER_LINK_TRIGGERED_BY", True),
+            (True, forward, {**blank,"Type":"simple"}, "TIMER_LINK_TYPE", True),
+            (True, forward, {**blank,"Restart":"always"}, "TIMER_LINK_RESTART", True),
+            (True, forward, {**blank,"Extra":""}, "TIMER_OWNS_SERVICE", True),
+            (False, live, baseline, None, True),
+            (False, {**live,"SubState":"running"}, baseline, None, True),
+            (False, {**live,"SubState":"elapsed"}, baseline, "TIMED_UNIT_FAILED", False),
+            (False, live, blank, "TIMER_LINK_TRIGGERED_BY", True),
+            (False, live, {**baseline,"TriggeredBy":timer+" other.timer"}, "TIMER_LINK_TRIGGERED_BY", True),
+            (False, live, {**baseline,"Type":"simple"}, "TIMER_LINK_TYPE", True),
+            (False, live, {**baseline,"Restart":"always"}, "TIMER_LINK_RESTART", True),
+            (False, {**live,"Unit":"other.service"}, baseline, "TIMER_LINK_TARGET", False),
+            (False, {**live,"ActiveState":"inactive"}, baseline, "TIMED_UNIT_FAILED", False),
+            (False, {**live,"UnitFileState":"disabled"}, baseline, "TIMED_UNIT_FAILED", False),
+            (False, live, None, "QUERY_FAILED", True),
         )
-        for forward,reverse,reason,reaches_service in rows:
+        for pre,front,back,reason,reaches_service in rows:
             calls = []
+            first = ("Unit",) if pre else ("Unit","ActiveState","UnitFileState","SubState")
             def show(unit,*keys):
                 calls.append((unit,keys))
                 if keys == shapes:
                     return {"LoadState":"loaded","FragmentPath":str(guest.UNITS/unit),"DropInPaths":""}
-                if keys == ("Unit",):
-                    return forward
-                if reverse is None:
+                if keys == first:
+                    return front.copy()
+                if back is None:
                     raise subprocess.CalledProcessError(1,["/synthetic/systemctl"])
-                return reverse
-            manager.show = show
-            with self.subTest(reason=reason):
-                if reason is None:
+                return back.copy()
+            def check_links():
+                if pre:
                     manager.package_shape()
+                manager.check_link(pre=pre)
+            manager.show = show
+            with self.subTest(pre=pre,reason=reason):
+                if reason is None:
+                    check_links()
                 else:
                     with self.assertRaises((guest.Blocked,subprocess.CalledProcessError)) as accepted:
-                        manager.package_shape()
+                        check_links()
                     self.assertEqual(guest.quiet_reason(accepted.exception),reason)
-                self.assertEqual(calls,setup+([direct] if reaches_service else []))
+                expected = [(timer,shapes),(service,shapes)] if pre else []
+                expected += [(timer,first)]
+                if reaches_service:
+                    expected += [(service,("TriggeredBy","Type","Restart"))]
+                self.assertEqual(calls,expected)
+
+    def test_guest_admission_live_link_and_cleanup_order(self):
+        guest = self.pinned_guest()
+        probes = (
+            ("ok",None),("ok_running",None),("old_running","OFF_BY_DEFAULT"),("old_enabled","OFF_BY_DEFAULT"),
+            ("old_service_active","OFF_BY_DEFAULT"),("old_trigger","OFF_BY_DEFAULT"),
+            ("old_invocation","OFF_BY_DEFAULT"),("old_reverse","TIMER_LINK_TRIGGERED_BY"),
+            ("live_blank","TIMER_LINK_TRIGGERED_BY"),("live_reverse","TIMER_LINK_TRIGGERED_BY"),
+            ("live_forward","TIMER_LINK_TARGET"),("live_idle","TIMED_UNIT_FAILED"),
+            ("live_disabled","TIMED_UNIT_FAILED"),("live_elapsed","TIMED_UNIT_FAILED"),("enable_error","QUERY_FAILED"),
+            ("cleanup_error","CLEAN_TIMER"),
+        )
+        timer,service = guest.TIMER,guest.SERVICE
+        wall = guest.datetime(2026,1,1,0,6,tzinfo=guest.UTC)
+        due = wall-guest.timedelta(minutes=5)
+        stamp,after = guest.utc_stamp(due),guest.utc_stamp(due+guest.timedelta(days=1))
+        seed = ([(1,guest.TITLE,"00:01","UTC",stamp)],[],[])
+        once = ([(1,guest.TITLE,"00:01","UTC",after)],[(1,stamp,"posted")],[(1,guest.TITLE,stamp,None)])
+        for scenario,reason in probes:
+            with self.subTest(case=scenario), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                consent=root/guest.CONSENT
+                db=root/guest.DB
+                manager=object.__new__(guest.Manager)
+                now=[12.0]
+                active=False
+                calls=[]
+                phases=[]
+                receipts=[]
+                waits=[]
+                def on():
+                    nonlocal active
+                    self.assertTrue(consent.is_file())
+                    calls.append("enable")
+                    active=True
+                    now[0]=13.0
+                    if scenario=="enable_error":
+                        raise subprocess.CalledProcessError(1,["/synthetic/systemctl"])
+                def off():
+                    nonlocal active
+                    self.assertFalse(consent.exists())
+                    calls.append("disable")
+                    if scenario=="cleanup_error":
+                        raise guest.Blocked("CLEAN_TIMER")
+                    active=False
+                def show(unit,*keys):
+                    if keys==("LoadState","FragmentPath","DropInPaths"):
+                        return {"LoadState":"loaded","FragmentPath":str(guest.UNITS/unit),"DropInPaths":""}
+                    if keys==("Unit",):
+                        self.assertFalse(active)
+                        return {"Unit":service}
+                    if keys==("TriggeredBy","Type","Restart"):
+                        if active:
+                            calls.append("live_reverse_checked")
+                            link={"live_blank":"","live_reverse":"other.timer"}.get(scenario,timer)
+                        else:
+                            link="other.timer" if scenario=="old_reverse" else ""
+                        return {"TriggeredBy":link,"Type":"oneshot","Restart":"no"}
+                    if keys==("Unit","ActiveState","UnitFileState","SubState"):
+                        self.assertTrue(active)
+                        self.assertTrue(consent.exists())
+                        calls.append("live_target_state_checked")
+                        return {"Unit":"other.service" if scenario=="live_forward" else service,
+                                "ActiveState":"inactive" if scenario=="live_idle" else "active",
+                                "UnitFileState":"disabled" if scenario=="live_disabled" else "enabled",
+                                "SubState":{"ok_running":"running","live_elapsed":"elapsed"}.get(scenario,"waiting")}
+                    if unit==timer and keys==("ActiveState","UnitFileState"):
+                        self.assertFalse(active)
+                        return {"ActiveState":"active" if scenario=="old_running" else "inactive",
+                                "UnitFileState":"enabled" if scenario=="old_enabled" else "disabled"}
+                    self.assertEqual((unit,keys),(service,("ActiveState",)))
+                    return {"ActiveState":"active" if scenario=="old_service_active" else "inactive"}
+                def add(*args,**kwargs):
+                    self.assertEqual(kwargs,{"tz":"UTC","missed":"latest","now":due})
+                    self.assertFalse(consent.exists())
+                    db.write_bytes(b"synthetic fixture")
+                    return {"id":1}
+                def wait(m,threshold,previous=0,**kwargs):
+                    self.assertIs(m,manager)
+                    self.assertEqual(calls[:3],["enable","live_target_state_checked","live_reverse_checked"])
+                    self.assertEqual(threshold,12_000_000)
+                    self.assertTrue(consent.exists())
+                    # Synthetic first tick happened during enable/link inspection.
+                    waits.append(previous)
+                    return 12_500_000 if not previous else 13_500_000
+                manager.show=show
+                manager.turn_on,manager.turn_off=on,off
+                manager.trigger=lambda:1 if scenario=="old_trigger" else 0
+                manager.invocation=lambda:types.SimpleNamespace(start=1 if scenario=="old_invocation" else 0)
+                manager.workbench_closed=lambda:None
+                def exercise():
+                    guest.observe(manager,root,lambda p:types.SimpleNamespace(add=add),receipts.append,
+                                  clock=lambda:now[0],utc_now=lambda:wall+guest.timedelta(seconds=now[0]-12),
+                                  diagnostic=phases.append)
+                with patch.object(guest,"wait_epoch",side_effect=wait), \
+                     patch.object(guest,"read_counts",side_effect=[seed,once,once]):
+                    if reason is None:
+                        exercise()
+                    else:
+                        with self.assertRaises((guest.Blocked,subprocess.CalledProcessError)) as stopped:
+                            exercise()
+                        self.assertEqual(guest.quiet_reason(stopped.exception),reason)
+                self.assertFalse(consent.exists())
+                self.assertEqual(active,scenario=="cleanup_error")
+                if scenario in ("ok","ok_running","cleanup_error"):
+                    self.assertEqual(waits,[0,12_500_000])
+                else:
+                    self.assertFalse(waits)
+                if scenario.startswith("old_"):
+                    self.assertEqual(phases[-1],"TIMER_ADMISSION")
+                    self.assertFalse(calls)
+                    self.assertFalse(receipts)
+                else:
+                    self.assertEqual(calls[-1],"disable")
+                    self.assertIn("CLEANUP",phases)
+                if scenario=="cleanup_error":
+                    self.assertEqual(phases[-1],"CLEANUP")
+                else:
+                    self.assertFalse(list(root.iterdir()))
+                if scenario in ("ok","ok_running"):
+                    self.assertEqual(receipts,["OFF_BY_DEFAULT","SYNTHETIC_SEED_ONLY",
+                                              "TIMER_FIRST_POST","TIMER_SECOND_UNIQUE",
+                                              "DISABLED_AND_CLEAN"])
+                else:
+                    self.assertNotIn("DISABLED_AND_CLEAN",receipts)
 
     def test_monitor_requires_ordered_acks_and_guest_poweroff(self):
         a.monitor(self.plasma.base,qmp(*MESSAGES),0,b"")

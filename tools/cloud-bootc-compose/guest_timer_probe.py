@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private test probe: --test-only, login marker and trusted package hashes."""
+"""Private --test-only timer proof."""
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -105,7 +105,6 @@ def query(args, keys, env=None):
 
 
 def loopback_only(raw):
-    # Verify the timer manager's network namespace too.
     names = [line.partition(":")[0].strip() for line in raw.splitlines()[2:]
              if ":" in line]
     return names == ["lo"]
@@ -174,7 +173,6 @@ def check_units(service_pin,timer_pin):
     need("OnCalendar=minutely" in contents[TIMER] and "Type=oneshot" in contents[SERVICE],
          "EXPECTED_SCHEDULER")
     entries = [row.split("=",1)[1] for row in contents[SERVICE] if row.startswith("ExecStart=")]
-    # Pin the scrubbed-environment launcher.
     command = ["/usr/bin/env","-i","/usr/bin/ai-linux-os","--state-dir",
                "%S/ai-linux-os","run-due","--quiet"]
     need(len(entries)==1 and shlex.split(entries[0])==command, "QUIET_UNIT_ENTRY")
@@ -211,7 +209,6 @@ class Manager:
             need(len(selected)<=1,"MANAGER_STATE_ENV")
             if selected:
                 need(Path(selected[0]).resolve(strict=True)==self.home/suffix,"MANAGER_STATE_ENV")
-        # Reject stale catch-up stamps.
         self.stamp=self.home/".local/share/systemd/timers"/("stamp-"+TIMER)
         need(not os.path.lexists(self.stamp),"FRESH_TIMER_STAMP")
         return self.home/".local/state/ai-linux-os"
@@ -225,19 +222,24 @@ class Manager:
                  (not p or (u==SERVICE and p==str(d)==str(d.resolve()) and
                  sha256(read(d,owner=0,bound=600)).hexdigest()=="65ada61f9dc2af8c0cf87c3c71fe0eea50a664c07d451cb478238aed64f1cf41")),
                  "INSTALLED_UNIT_SHAPE")
-        timer = self.show(TIMER,"Unit")
-        if timer != {"Unit":SERVICE}:
-            need(timer.get("Unit")==SERVICE,"TIMER_LINK_TARGET")
-            raise Blocked("TIMER_OWNS_SERVICE")
-        service = self.show(SERVICE,"TriggeredBy","Type","Restart")
-        if service != {"TriggeredBy":TIMER,"Type":"oneshot","Restart":"no"}:
-            need(service.get("TriggeredBy")==TIMER,"TIMER_LINK_TRIGGERED_BY")
-            need(service.get("Type")=="oneshot","TIMER_LINK_TYPE")
-            need(service.get("Restart")=="no","TIMER_LINK_RESTART")
-            raise Blocked("TIMER_OWNS_SERVICE")
+
+    def check_link(self,*,pre):
+        keys=("Unit",) if pre else ("Unit","ActiveState","UnitFileState","SubState")
+        timer=self.show(TIMER,*keys)
+        if not pre:
+            need((timer.pop("ActiveState"),timer.pop("UnitFileState"))==("active","enabled")
+                 and timer.pop("SubState") in ("waiting","running"),"TIMED_UNIT_FAILED")
+        need(timer.get("Unit")==SERVICE,"TIMER_LINK_TARGET")
+        need(timer=={"Unit":SERVICE},"TIMER_OWNS_SERVICE")
+        service=self.show(SERVICE,"TriggeredBy","Type","Restart")
+        link=service.get("TriggeredBy")
+        need(link==TIMER or (pre and link==""),"TIMER_LINK_TRIGGERED_BY")
+        need(service.get("Type")=="oneshot","TIMER_LINK_TYPE")
+        need(service.get("Restart")=="no","TIMER_LINK_RESTART")
+        need(service=={"TriggeredBy":link,"Type":"oneshot","Restart":"no"},"TIMER_OWNS_SERVICE")
 
     def turn_on(self):
-        # Never invoke a start operation on the service.
+        # Timer only.
         cmd(["/usr/bin/systemctl","--user","enable","--now",TIMER],self.env)
 
     def turn_off(self):
@@ -266,7 +268,6 @@ class Manager:
         return Invocation(first,end,code,status,results["Result"],results["ConditionResult"])
 
     def workbench_closed(self):
-        # Allow only the quiet run-due leaf.
         for p in Path("/proc").iterdir():
             if not p.name.isdigit():
                 continue
@@ -343,6 +344,7 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
         diagnostic(step)
     track(phase)
     manager.package_shape()
+    manager.check_link(pre=True)
     need(manager.show(TIMER,"ActiveState","UnitFileState")==
          {"ActiveState":"inactive","UnitFileState":"disabled"} and
          manager.show(SERVICE,"ActiveState")=={"ActiveState":"inactive"}
@@ -377,6 +379,7 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
         threshold=int(checked_clock()*1_000_000)
         track("ENABLE")
         manager.turn_on()
+        manager.check_link(pre=False)
         track("FIRST_EPOCH")
         first=wait_epoch(manager,threshold,clock=checked_clock,sleep=sleep)
         checked_clock()
