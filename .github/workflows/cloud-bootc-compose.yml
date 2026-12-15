@@ -91,12 +91,17 @@ jobs:
 
           gate=BOOT_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/boot.py" > "$work/boot.py"
-          echo '90ee7af272c7599ad2071f89444035eb98f9968a70f0fcc0ed61116640bfe6ce  ../boot.py' | sha256sum --check --status
+          echo 'a24652df15be3a003f2ed5351f4f0f0523c79ef1602a24535838348da2f5135c  ../boot.py' | sha256sum --check --status
           [[ -r /usr/share/OVMF/OVMF_CODE_4M.fd && -r /usr/share/OVMF/OVMF_VARS_4M.fd ]]
           echo 'PASS PINNED_BOOT_CHECK' >&3
+          gate=BOOT_TIMEOUT_REGRESSION
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_boot_timeout.py" > "$work/test_boot_timeout.py"
+          echo 'c6c23ba59725bdd77939928916a058fbefbf4c08f3de452f480b9a845c9a7499  ../test_boot_timeout.py' | sha256sum --check --status
+          timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_boot_timeout.py"
+          echo 'PASS BOOT_TIMEOUT_REGRESSION' >&3
           gate=PLASMA_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/plasma.py" > "$work/plasma.py"
-          echo '83bf1100951ca7f5f04dbb395a295c6bb453918a18e7e24cedf226bd07da5b41  ../plasma.py' | sha256sum --check --status
+          echo '44bbdf98ba7b1dbcb460bad54440359e4ec69156ca8b1e6523736a38714d0900  ../plasma.py' | sha256sum --check --status
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=PLASMA_OBSERVER_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_observer.py" > "$work/test_observer.py"
@@ -414,7 +419,7 @@ jobs:
           [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
           [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
           [[ -f "$work/boot.py" && ! -L "$work/boot.py" && -O "$work/boot.py" ]]
-          echo "90ee7af272c7599ad2071f89444035eb98f9968a70f0fcc0ed61116640bfe6ce  $work/boot.py" | sha256sum --check --status
+          echo "a24652df15be3a003f2ed5351f4f0f0523c79ef1602a24535838348da2f5135c  $work/boot.py" | sha256sum --check --status
           gate=BOOT_FREE_SPACE
           [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
           gate=TWO_COLD_BOOTS

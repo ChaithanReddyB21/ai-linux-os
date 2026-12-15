@@ -23,7 +23,7 @@ import time
 OVMF = Path("/usr/share/OVMF")
 # No guest shell, host mounts, network, direct kernel or keyboard shortcuts.
 # No assertions: even an optimized interpreter must enforce every check.
-PROBE = r'''
+PROBE_HEAD = r'''
 import hashlib, json, os, pathlib, platform, subprocess, time, uuid
 P = pathlib.Path
 nonce, phase = "NONCE_HERE", PHASE_HERE
@@ -91,7 +91,9 @@ for p in ("/usr/bin/ai-linux-os", "/usr/share/ai-linux-os/dusk/Dusk.png"):
 emit("APP_LABELS")
 help_text = subprocess.check_output(["/usr/bin/ai-linux-os", "--help"], timeout=60)
 need(b"--open-agent-desk" in help_text.split(), "WORKBENCH_CLI")
-"""Private Workbench test for the offline installed-Dusk VM probe only."""
+'''
+# Do not inject the app probe into the known-good first boot.
+WORKBENCH_PROBE = r'''"""Private Workbench test for the offline installed-Dusk VM probe only."""
 import contextlib
 import hashlib
 from http.client import HTTPConnection
@@ -229,7 +231,8 @@ def installed_workbench(state):
 if phase == 2:
     need(installed_workbench(state), "WORKBENCH_OFFLINE")
 
-boot = str(uuid.UUID(P("/proc/sys/kernel/random/boot_id").read_text().strip()))
+'''
+PROBE_TAIL = r'''boot = str(uuid.UUID(P("/proc/sys/kernel/random/boot_id").read_text().strip()))
 marker = state / "proof"
 if phase == 1:
     with marker.open("x") as f:
@@ -269,7 +272,8 @@ def need(ok, msg):
 
 def probe_unit(nonce, phase):
     need(re.fullmatch("[0-9a-f]{32}", nonce) and phase in (1, 2), "invalid challenge")
-    script = PROBE.replace("NONCE_HERE", nonce).replace("PHASE_HERE", str(phase))
+    probe = PROBE_HEAD + (WORKBENCH_PROBE if phase == 2 else "") + PROBE_TAIL
+    script = probe.replace("NONCE_HERE", nonce).replace("PHASE_HERE", str(phase))
     return """[Unit]
 Description=Dusk ephemeral installed disk probe
 ConditionPathExists=!/etc/initrd-release
@@ -350,6 +354,53 @@ def validate_shutdown(log, rc, errors=b""):
          and stops[0].get("reason") == "guest-shutdown", "no guest-initiated poweroff")
 
 
+def prestart_diagnostic(work, serial):
+    """Classify an expired boot, not success. Never return guest-supplied text."""
+    # A partial final QMP line is possible: the VM is still running. Treat
+    # malformed or oversized evidence conservatively, not as a quiet guest.
+    try:
+        with (work / "monitor").open("rb") as f:
+            raw = f.read(262145)
+        if len(raw) > 262144:
+            return "MONITOR_LIMIT"
+        messages = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        if not messages or not all(isinstance(m, dict) for m in messages):
+            return "MONITOR_UNKNOWN"
+        if any(m.get("event") in ("BLOCK_IO_ERROR", "BLOCK_IMAGE_CORRUPTED")
+               for m in messages):
+            return "DISK_EVENT"
+        if any(m.get("event") in ("GUEST_PANICKED", "WATCHDOG") for m in messages):
+            return "GUEST_EVENT"
+        if any("error" in m for m in messages):
+            return "MONITOR_ERROR"
+        if "QMP" not in messages[0]:
+            return "MONITOR_UNKNOWN"
+        if (work / "errors").stat().st_size:
+            return "HOST_DIAGNOSTIC"
+        state = "NO_RESUME"
+        for message in messages:
+            event = message.get("event")
+            if event == "RESUME":
+                state = "RESUMED"
+            elif event in ("STOP", "SUSPEND", "SHUTDOWN"):
+                state = "STOPPED"
+        if state == "RESUMED":
+            return "RESUMED_SERIAL_DATA" if serial else "RESUMED_SERIAL_EMPTY"
+        return state
+    except (OSError, ValueError, RecursionError):
+        return "MONITOR_UNKNOWN"
+
+
+def expired_boot(work, serial, nonce, phase, prior):
+    try:
+        validate_markers(serial, nonce, phase, prior)
+    except Failure as exc:
+        if str(exc) != "no verified START":
+            raise
+        raise Failure("no verified START: " + prestart_diagnostic(work, serial)) from None
+    raise Failure("guest poweroff timeout after probe completion")
+
+
 def start(work, accel, nonce, phase, prior):
     serial = work / "serial"
     serial.write_bytes(b"")
@@ -365,9 +416,8 @@ def start(work, accel, nonce, phase, prior):
             while p.poll() is None:
                 if time.monotonic() >= deadline:
                     need(serial.stat().st_size < 65536, "excessive serial volume")
-                    validate_markers(serial.read_text(encoding="ascii", errors="replace"),
-                                     nonce, phase, prior)
-                    raise Failure("guest poweroff timeout after probe completion")
+                    expired_boot(work, serial.read_text(encoding="ascii", errors="replace"),
+                                 nonce, phase, prior)
                 need(serial.stat().st_size < 65536, "unexpected serial volume")
                 try:
                     p.wait(timeout=15)
