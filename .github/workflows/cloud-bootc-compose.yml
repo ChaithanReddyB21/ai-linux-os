@@ -100,7 +100,7 @@ jobs:
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/routine_pair.py" > "$work/routine_pair.py"
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/routine_guest.py.in" > "$work/routine_guest.py.in"
           printf '%s\n' \
-            'e4d31def509d610c1ba5b345c49735bd85f1ee119a4afb87909667d340dff69a  ../routine_pair.py' \
+            '0ba6c290a98d43d128e8a5119e9a7e9bc7a3a8e77bd712f43b6c27002d81d2ce  ../routine_pair.py' \
             'a2ca328f6498d54ae5f6480e65910afb79e82b608a815f28d7ae4e7a6d129160  ../routine_guest.py.in' | sha256sum --check --status
           [[ "$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" \
             /usr/bin/python3 -I -B "$work/routine_pair.py" --preflight 3>&-)" == 'PASS STATIC_ROUTINE_PAYLOAD 20938 55422 NO_VM' ]]
@@ -490,21 +490,39 @@ jobs:
             [[ -f "$work/$helper" && ! -L "$work/$helper" && -O "$work/$helper" ]]
           done
           printf '%s\n' \
-            "e4d31def509d610c1ba5b345c49735bd85f1ee119a4afb87909667d340dff69a  $work/routine_pair.py" \
+            "0ba6c290a98d43d128e8a5119e9a7e9bc7a3a8e77bd712f43b6c27002d81d2ce  $work/routine_pair.py" \
             "a2ca328f6498d54ae5f6480e65910afb79e82b608a815f28d7ae4e7a6d129160  $work/routine_guest.py.in" | sha256sum --check --status
           gate=BOOT_FREE_SPACE
           [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
-          gate=PRIVATE_ROUTINE_TWO_COLD_BOOTS
+          gate=ROUTINE_SETUP
           # An unprivileged guest process: no sudo, no added groups or device permission changes.
           # The VM has no networking or host shares. If KVM is not usable, select TCG.
           mkdir -m 700 "$work/boot-home"
           receipt="$work/routine-public-proof"
+          rc=0
           timeout -k 30s 1800s env -i PATH=/usr/bin:/bin HOME="$work/boot-home" \
-            /usr/bin/python3 -I -B "$work/routine_pair.py" --test-only "$work" "$DUSK_DISK" > "$receipt" 3>&-
+            /usr/bin/python3 -I -B "$work/routine_pair.py" --test-only "$work" "$DUSK_DISK" > "$receipt" 3>&- || rc=$?
+          # The private receipt is never printed. Compare bytes against fixed LF lines.
+          gate=ROUTINE_MALFORMED
+          size=$(stat -c %s "$receipt")
           verdict='PASS PRIVATE_ROUTINE_TWO_COLD_BOOTS DUE_ONCE GUEST_POWEROFF BASE_UNCHANGED'
-          [[ $(stat -c %s "$receipt") -eq $((${#verdict} + 1)) ]]
-          printf '%s\n' "$verdict" | cmp -s - "$receipt"
-          printf '%s\n' "$verdict" >&3
+          if (( rc == 0 && size == ${#verdict} + 1 )) && printf '%s\n' "$verdict" | cmp -s - "$receipt"; then
+            printf '%s\n' "$verdict" >&3
+          elif (( rc == 1 && size > 0 && size <= ${#verdict} + 1 )); then
+            for stage in HOST PREFLIGHT SETUP FIRST_BOOT FIRST_DEADLINE FIRST_RECEIPT \
+                BETWEEN_BOOTS SECOND_BOOT SECOND_DEADLINE SECOND_RECEIPT CLEANUP; do
+              if printf 'BLOCKED ROUTINE_%s\n' "$stage" | cmp -s - "$receipt"; then
+                gate="ROUTINE_$stage"
+                break
+              fi
+            done
+            false
+          elif (( (rc == 124 || rc == 137) && size == 0 )); then
+            gate=ROUTINE_HOST_TIMEOUT
+            false
+          else
+            false
+          fi
       - name: Verify graphite Plasma theme in a separate offline boot
         id: graphical
         env:

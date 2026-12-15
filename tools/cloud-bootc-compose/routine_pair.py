@@ -24,6 +24,14 @@ UNIT = "systemd.extra-unit.dusk-check.service"
 ANCHOR = 'emit("BOOT:" + boot)\n'
 LABEL = "DUSK-ROUTINE:"
 LIMIT = 65535 - 8192  # Leave room for non-OEM SMBIOS tables. Not a firmware guarantee.
+DIAGNOSTIC_STAGES = frozenset((
+    "HOST", "PREFLIGHT", "SETUP", "FIRST_BOOT", "FIRST_DEADLINE", "FIRST_RECEIPT",
+    "BETWEEN_BOOTS", "SECOND_BOOT", "SECOND_DEADLINE", "SECOND_RECEIPT", "CLEANUP",
+))
+
+def public_failure(progress):
+    stage = progress.get("stage")
+    return "BLOCKED ROUTINE_" + (stage if type(stage) is str and stage in DIAGNOSTIC_STAGES else "HOST")
 
 
 def require(ok):
@@ -97,12 +105,23 @@ def prepare():
     return boot, guest, sizes
 
 
-def run_pair(boot, guest, disk):
+def run_pair(boot, guest, disk, progress=None):
+    if progress is None:
+        progress = {}
+    progress["stage"] = "SETUP"
     # The private module's stock verify() still owns its ephemeral overlay,
     # nonce, bounds, cold launches, QMP, shutdown, qemu-img and base integrity.
     original_args, original_start = boot.vm_args, boot.start
+    original_expired = boot.expired_boot
     seed = None
     completed = False
+
+    def expired_boot(*args, **kwargs):
+        if progress.get("stage") == "FIRST_BOOT":
+            progress["stage"] = "FIRST_DEADLINE"
+        elif progress.get("stage") == "SECOND_BOOT":
+            progress["stage"] = "SECOND_DEADLINE"
+        return original_expired(*args, **kwargs)
 
     def vm_args(accel, nonce, phase):
         args = original_args(accel, nonce, phase)
@@ -115,26 +134,30 @@ def run_pair(boot, guest, disk):
             require(seed is None and prior == "")
         else:
             require(phase == 2 and seed is not None and seed[:2] == (nonce, prior))
+        progress["stage"] = "FIRST_BOOT" if phase == 1 else "SECOND_BOOT"
         boot_id = original_start(work, accel, nonce, phase, prior)
+        progress["stage"] = "FIRST_RECEIPT" if phase == 1 else "SECOND_RECEIPT"
         path = work / "serial"
         require(path.stat().st_size < 65536)
         serial = path.read_text(encoding="ascii", errors="replace")
         seal = read_receipt(serial, nonce, phase, boot_id)
         if phase == 1:
             seed = (nonce, boot_id, seal)
+            progress['stage'] = 'BETWEEN_BOOTS'
         else:
             require(boot_id != prior and seal == seed[2])
             completed = True
+            progress["stage"] = "CLEANUP"
         return boot_id
 
-    boot.vm_args, boot.start = vm_args, start
+    boot.vm_args, boot.start, boot.expired_boot = vm_args, start, expired_boot
     try:
         # Do not report a stock success when an extra receipt is missing.
         with contextlib.redirect_stdout(io.StringIO()):
             boot.verify(disk)
         require(completed)
     finally:
-        boot.vm_args, boot.start = original_args, original_start
+        boot.vm_args, boot.start, boot.expired_boot = original_args, original_start, original_expired
 
 
 def stage_disk(root, checksum):
@@ -150,12 +173,16 @@ def stage_disk(root, checksum):
     return disk
 
 
-def main(args):
+def main(args, progress=None):
+    if progress is None:
+        progress = {}
+    progress["stage"] = "PREFLIGHT"
     require(sys.flags.isolated and sys.dont_write_bytecode)
     boot, guest, sizes = prepare()
     if args == ["--preflight"]:
         print("PASS STATIC_ROUTINE_PAYLOAD", *sizes, "NO_VM")
         return
+    progress["stage"] = "SETUP"
     require(len(args) == 3 and args[0] == "--test-only")
     require(os.geteuid() != 0 and sys.platform == "linux" and os.uname().machine == "x86_64")
     require(shutil.disk_usage("/tmp").free >= 8 * 1024**3)
@@ -163,13 +190,16 @@ def main(args):
     boot.check_header(disk)
     require(boot.digest(disk) == args[2])
     os.umask(0o077)
-    run_pair(boot, guest, disk)
+    run_pair(boot, guest, disk, progress)
+    progress["stage"] = "CLEANUP"
     require(boot.digest(disk) == args[2])
     print("PASS PRIVATE_ROUTINE_TWO_COLD_BOOTS DUE_ONCE GUEST_POWEROFF BASE_UNCHANGED")
 
 
 if __name__ == "__main__":
+    progress = {}
     try:
-        main(sys.argv[1:])
+        main(sys.argv[1:], progress)
     except Exception:
-        sys.exit("BLOCKED PRIVATE_ROUTINE_REGRESSION")
+        print(public_failure(progress), flush=True)
+        sys.exit(1)
