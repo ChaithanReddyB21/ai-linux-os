@@ -99,8 +99,21 @@ class PairRegression(unittest.TestCase):
         script = base64.b64decode(unit.split("StandardInputData=")[1].splitlines()[0],
                                   validate=True).decode()
         self.assertEqual(script.count(self.guest), 1)
-        self.assertEqual(unit.replace(base64.b64encode(script.encode()).decode(),
-                                      base64.b64encode(script.replace(self.guest, "").encode()).decode()),
+        stock_script = script.replace(self.guest, "")
+        stock_unit = unit
+        if phase == 1:
+            py = f"\nDUSK-EARLY:{markers.NONCE}:1:PYTHON_ENTRY"
+            prefix = "try:\n    print(" + repr(py) + ", flush=True)\nexcept OSError:\n    pass\n"
+            native = rf'ExecStartPre=-/usr/bin/printf "\nDUSK-EARLY:{markers.NONCE}:1:UNIT_EXEC\n"' + "\n"
+            self.assertTrue(stock_script.startswith(prefix))
+            self.assertEqual(stock_unit.count(native), 1)
+            stock_script = stock_script.removeprefix(prefix)
+            stock_unit = stock_unit.replace(native, "")
+        else:
+            self.assertNotIn("DUSK-EARLY", script)
+            self.assertNotIn("ExecStartPre=", unit)
+        self.assertEqual(stock_unit.replace(base64.b64encode(script.encode()).decode(),
+                                            base64.b64encode(stock_script.encode()).decode()),
                          stock.probe_unit(markers.NONCE, phase))
         boot_id = markers.PRIOR if phase == 1 else markers.CURRENT
         if self.real_store:
@@ -179,7 +192,7 @@ class PairRegression(unittest.TestCase):
             self.run_adapter()
 
     def test_stock_and_firmware_boundaries(self):
-        self.assertEqual(self.sizes, [20938, 55422])
+        self.assertEqual(self.sizes, [21262, 55422])
         self.assertEqual(hashlib.sha256(stock.probe_unit(markers.NONCE, 1).encode()).hexdigest(),
                          "9dcb7c03c2dafc4960cd68a5fcb15983aa0d3188ad0e5226ef26a909a7b318ef")
         for phase in (1, 2):
@@ -187,6 +200,23 @@ class PairRegression(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pair.candidate_args(stock, self.guest+"\n#"+"x"*25000, args, markers.NONCE, phase)
         self.assertFalse(self.calls)
+
+    def test_early_witnesses_are_exact_nonce_order_and_framing(self):
+        nonce = markers.NONCE
+        unit = f"DUSK-EARLY:{nonce}:1:UNIT_EXEC"
+        python = f"DUSK-EARLY:{nonce}:1:PYTHON_ENTRY"
+        classify = lambda transcript: pair.early_checkpoint(transcript, nonce)
+        self.assertEqual(classify("\n"+unit+"\n"), "FIRST_DEADLINE_EARLY_UNIT_EXEC")
+        self.assertEqual(classify(unit+"\r\n"+python+"\r\n"),
+                         "FIRST_DEADLINE_EARLY_PYTHON_ENTRY")
+        for bad in ("\n", unit, unit+"\n"+python, python+"\n",
+                    python+"\n"+unit+"\n", unit+"\n"+unit+"\n",
+                    unit+"\n"+python.replace(":1:",":2:")+"\n",
+                    unit.replace(nonce,"f"*32)+"\n", "noise "+unit+"\n",
+                    unit+"\0\n", unit+"\r\r\n", unit+"\n"+python+"\npartial",
+                    unit+"\n"+("x"*65536)+"\n"):
+            with self.subTest(length=len(bad)):
+                self.assertIsNone(classify(bad))
 
     def test_stage_gates(self):
         self.assertEqual(pair.stage_disk(self.root, self.digest), self.disk)

@@ -34,6 +34,9 @@ FIRST_PRESTART = frozenset((
     "HOST_DIAGNOSTIC", "NO_RESUME", "STOPPED", "RESUMED_SERIAL_EMPTY", "RESUMED_SERIAL_DATA",
 ))
 DIAGNOSTIC_STAGES |= frozenset("FIRST_DEADLINE_" + label for label in FIRST_PRESTART)
+DIAGNOSTIC_STAGES |= frozenset(("FIRST_DEADLINE_EARLY_UNIT_EXEC",
+                                "FIRST_DEADLINE_EARLY_PYTHON_ENTRY"))
+EARLY = "DUSK-EARLY"
 
 
 def public_failure(progress):
@@ -64,6 +67,26 @@ def private_boot():
     return module
 
 
+def early_lines(nonce):
+    require(type(nonce) is str and re.fullmatch("[a-f0-9]{32}", nonce))
+    prefix = f"{EARLY}:{nonce}:1:"
+    return prefix + "UNIT_EXEC", prefix + "PYTHON_ENTRY"
+
+
+def early_checkpoint(serial, nonce):
+    # A fixed, complete phase-one witness only; do not infer from silence.
+    if (type(serial) is not str or len(serial) >= 65536 or not serial.endswith("\n")
+            or type(nonce) is not str or not re.fullmatch("[a-f0-9]{32}", nonce)):
+        return None
+    unit, python = early_lines(nonce)
+    rows = [line.removesuffix("\r") for line in serial.split("\n")[:-1] if EARLY in line]
+    if rows == [unit]:
+        return "FIRST_DEADLINE_EARLY_UNIT_EXEC"
+    if rows == [unit, python]:
+        return "FIRST_DEADLINE_EARLY_PYTHON_ENTRY"
+    return None
+
+
 def candidate_args(boot, guest, args, nonce, phase):
     """Override only the private test unit; keep original boot and VM constraints."""
     unit = boot.probe_unit(nonce, phase)
@@ -71,8 +94,20 @@ def candidate_args(boot, guest, args, nonce, phase):
     script = base64.b64decode(encoded, validate=True).decode("ascii")
     require(script.count(ANCHOR) == 1 and unit.count(encoded) == 1)
     candidate = script.replace(ANCHOR, ANCHOR + guest)
+    if phase == 1:
+        unit_marker, python_marker = early_lines(nonce)
+        # The optional line precedes all imports and cannot replace stock START.
+        py_line = repr("\n" + python_marker)
+        candidate = ("try:\n    print(" + py_line + ", flush=True)\n"
+                     "except OSError:\n    pass\n") + candidate
     compile(candidate, "<routine-guest>", "exec")
     packed = unit.replace(encoded, base64.b64encode(candidate.encode("ascii")).decode("ascii"))
+    if phase == 1:
+        cmd = "ExecStart=/usr/bin/python3 -I -B -\n"
+        require(packed.count(cmd) == 1)
+        # Fixed native stdout only; systemd ignores command exit failure.
+        native = rf'ExecStartPre=-/usr/bin/printf "\n{unit_marker}\n"' + "\n"
+        packed = packed.replace(cmd, native + cmd)
     out = list(args)
     indexes = [i + 1 for i, arg in enumerate(args) if arg == "-smbios"]
     require(len(indexes) == 2 and args[indexes[0]] == boot.credential(UNIT, unit)[-1])
@@ -123,20 +158,28 @@ def run_pair(boot, guest, disk, progress=None):
     original_prestart = boot.prestart_diagnostic
     seed = None
     completed = False
+    first_nonce = None
 
-    def expired_boot(*args, **kwargs):
+    def expired_boot(work, serial, nonce, phase, prior):
+        nonlocal first_nonce
         if progress.get("stage") == "FIRST_BOOT":
             progress["stage"] = "FIRST_DEADLINE"
+            if phase == 1:
+                first_nonce = nonce
         elif progress.get("stage") == "SECOND_BOOT":
             progress["stage"] = "SECOND_DEADLINE"
-        return original_expired(*args, **kwargs)
+        return original_expired(work, serial, nonce, phase, prior)
 
-    def prestart_diagnostic(*args, **kwargs):
-        # Observe only the pinned stock missing-START classifier's fixed result.
-        label = original_prestart(*args, **kwargs)
+    def prestart_diagnostic(work, serial):
+        # Use only the serial already read by the pinned missing-START classifier.
+        label = original_prestart(work, serial)
         if (progress.get("stage") == "FIRST_DEADLINE" and
                 type(label) is str and label in FIRST_PRESTART):
             progress["stage"] = "FIRST_DEADLINE_" + label
+            if label == "RESUMED_SERIAL_DATA":
+                checkpoint = early_checkpoint(serial, first_nonce)
+                if checkpoint is not None:
+                    progress["stage"] = checkpoint
         return label
 
     def vm_args(accel, nonce, phase):

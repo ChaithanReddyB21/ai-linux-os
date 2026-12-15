@@ -100,10 +100,10 @@ jobs:
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/routine_pair.py" > "$work/routine_pair.py"
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/routine_guest.py.in" > "$work/routine_guest.py.in"
           printf '%s\n' \
-            '78a2cb1ba0444c489926106b7cbd1c4f7dd7e4cc74b65d503adef75290e1882e  ../routine_pair.py' \
+            'bc3af713c0f710ed92f57b51536783c92f190b4da769ee6ef7a31191b8f4cd79  ../routine_pair.py' \
             'a2ca328f6498d54ae5f6480e65910afb79e82b608a815f28d7ae4e7a6d129160  ../routine_guest.py.in' | sha256sum --check --status
           [[ "$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" \
-            /usr/bin/python3 -I -B "$work/routine_pair.py" --preflight 3>&-)" == 'PASS STATIC_ROUTINE_PAYLOAD 20938 55422 NO_VM' ]]
+            /usr/bin/python3 -I -B "$work/routine_pair.py" --preflight 3>&-)" == 'PASS STATIC_ROUTINE_PAYLOAD 21262 55422 NO_VM' ]]
           echo 'PASS PINNED_ROUTINE_PREFLIGHT' >&3
           gate=BOOT_TIMEOUT_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_boot_timeout.py" > "$work/test_boot_timeout.py"
@@ -490,7 +490,7 @@ jobs:
             [[ -f "$work/$helper" && ! -L "$work/$helper" && -O "$work/$helper" ]]
           done
           printf '%s\n' \
-            "78a2cb1ba0444c489926106b7cbd1c4f7dd7e4cc74b65d503adef75290e1882e  $work/routine_pair.py" \
+            "bc3af713c0f710ed92f57b51536783c92f190b4da769ee6ef7a31191b8f4cd79  $work/routine_pair.py" \
             "a2ca328f6498d54ae5f6480e65910afb79e82b608a815f28d7ae4e7a6d129160  $work/routine_guest.py.in" | sha256sum --check --status
           gate=BOOT_FREE_SPACE
           [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
@@ -514,7 +514,8 @@ jobs:
                 FIRST_DEADLINE_MONITOR_LIMIT FIRST_DEADLINE_MONITOR_UNKNOWN FIRST_DEADLINE_DISK_EVENT \
                 FIRST_DEADLINE_GUEST_EVENT FIRST_DEADLINE_MONITOR_ERROR FIRST_DEADLINE_HOST_DIAGNOSTIC \
                 FIRST_DEADLINE_NO_RESUME FIRST_DEADLINE_STOPPED FIRST_DEADLINE_RESUMED_SERIAL_EMPTY \
-                FIRST_DEADLINE_RESUMED_SERIAL_DATA; do
+                FIRST_DEADLINE_RESUMED_SERIAL_DATA FIRST_DEADLINE_EARLY_UNIT_EXEC \
+                FIRST_DEADLINE_EARLY_PYTHON_ENTRY; do
               if printf 'BLOCKED ROUTINE_%s\n' "$stage" | cmp -s - "$receipt"; then
                 gate="ROUTINE_$stage"
                 break
