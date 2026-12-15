@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 import timer_overlay as a
@@ -208,6 +209,10 @@ class Offline(unittest.TestCase):
         cases = (
             ("INSTALLED_UNIT_SHAPE", "ADMISSION_UNIT_SHAPE"),
             ("TIMER_OWNS_SERVICE", "ADMISSION_UNIT_LINK"),
+            ("TIMER_LINK_TARGET", "ADMISSION_UNIT_LINK_TARGET"),
+            ("TIMER_LINK_TRIGGERED_BY", "ADMISSION_UNIT_LINK_TRIGGERED_BY"),
+            ("TIMER_LINK_TYPE", "ADMISSION_UNIT_LINK_TYPE"),
+            ("TIMER_LINK_RESTART", "ADMISSION_UNIT_LINK_RESTART"),
             ("SYSTEMD_PROPERTIES", "ADMISSION_PROPERTY_SHAPE"),
             ("TYPED_SYSTEMD_PROPERTIES", "ADMISSION_TYPED_SHAPE"),
             ("OFF_BY_DEFAULT", "ADMISSION_DEFAULT_OFF"),
@@ -246,6 +251,48 @@ class Offline(unittest.TestCase):
     def test_only_fixed_blocked_stdout_no_stderr(self):
         r=subprocess.run([sys.executable,"-I","-B",str(Path(__file__).with_name("timer_overlay.py")),"INVALID"],capture_output=True,check=False)
         self.assertEqual((r.returncode,r.stdout,r.stderr),(1,b"BLOCKED TIMER_HOST\n",b""))
+
+    def test_guest_exact_relationships_without_loading_or_starting_units(self):
+        guest = types.ModuleType("_pinned_guest_timer_contract")
+        with patch.dict(sys.modules,{guest.__name__:guest}):
+            exec(compile(self.probe,"<pinned-timer-guest>","exec"),vars(guest))
+        manager = object.__new__(guest.Manager)
+        timer,service = guest.TIMER,guest.SERVICE
+        baseline = {"TriggeredBy":timer,"Type":"oneshot","Restart":"no"}
+        shapes = ("LoadState","FragmentPath","DropInPaths")
+        setup = [(timer,shapes),(service,shapes),(timer,("Unit",))]
+        direct = (service,("TriggeredBy","Type","Restart"))
+        rows = (
+            ({"Unit":service}, baseline, None, True),
+            ({"Unit":"other.service"}, baseline, "TIMER_LINK_TARGET", False),
+            ({"Unit":service,"Extra":""}, baseline, "TIMER_OWNS_SERVICE", False),
+            ({"Unit":service}, {**baseline,"TriggeredBy":""}, "TIMER_LINK_TRIGGERED_BY", True),
+            ({"Unit":service}, {**baseline,"TriggeredBy":timer+" other.timer","Type":"simple"}, "TIMER_LINK_TRIGGERED_BY", True),
+            ({"Unit":service}, {**baseline,"Type":"simple"}, "TIMER_LINK_TYPE", True),
+            ({"Unit":service}, {**baseline,"Restart":"always"}, "TIMER_LINK_RESTART", True),
+            ({"Unit":service}, {**baseline,"Extra":""}, "TIMER_OWNS_SERVICE", True),
+            ({"Unit":service}, None, "QUERY_FAILED", True),
+        )
+        for forward,reverse,reason,reaches_service in rows:
+            calls = []
+            def show(unit,*keys):
+                calls.append((unit,keys))
+                if keys == shapes:
+                    return {"LoadState":"loaded","FragmentPath":str(guest.UNITS/unit),"DropInPaths":""}
+                if keys == ("Unit",):
+                    return forward
+                if reverse is None:
+                    raise subprocess.CalledProcessError(1,["/synthetic/systemctl"])
+                return reverse
+            manager.show = show
+            with self.subTest(reason=reason):
+                if reason is None:
+                    manager.package_shape()
+                else:
+                    with self.assertRaises((guest.Blocked,subprocess.CalledProcessError)) as accepted:
+                        manager.package_shape()
+                    self.assertEqual(guest.quiet_reason(accepted.exception),reason)
+                self.assertEqual(calls,setup+([direct] if reaches_service else []))
 
     def test_monitor_requires_ordered_acks_and_guest_poweroff(self):
         a.monitor(self.plasma.base,qmp(*MESSAGES),0,b"")

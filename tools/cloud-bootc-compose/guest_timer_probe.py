@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Private synthetic guest proof. Never import this as an installed app unit.
-
-A separate VM harness must supply a fresh, root-owned login-ready marker and
-three independently reviewed package hashes. No Workbench, timer setup or VM
-launch occurs merely by importing the module or omitting --test-only.
-"""
+"""Private test probe: --test-only, login marker and trusted package hashes."""
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -42,6 +37,7 @@ DIAG_REASONS = frozenset((
     "EXISTING_USER_MANAGER USER_BUS LOOPBACK_ONLY DISPOSABLE_HOME PINNED_USER_UNIT "
     "REQUIRED_CONSENT EXPECTED_SCHEDULER QUIET_UNIT_ENTRY TYPED_SYSTEMD_PROPERTIES MANAGER_STATE_ENV "
     "FRESH_TIMER_STAMP INSTALLED_UNIT_SHAPE TIMER_OWNS_SERVICE CLEAN_TIMER CLEAN_SERVICE "
+    "TIMER_LINK_TARGET TIMER_LINK_TRIGGERED_BY TIMER_LINK_TYPE TIMER_LINK_RESTART "
     "CLEAN_TIMER_STAMP WORKBENCH_ACTIVE TIMED_UNIT_FAILED NOT_MINUTELY FRESH_PRIVATE_STATE "
     "SQLITE_INTEGRITY OFF_BY_DEFAULT REALTIME_STEPPED SEED_UNIQUE SEED_STATE "
     "FIRST_TIMER_POST SECOND_TIMER_DUPLICATE CLEAN_SQLITE_STATE CLEAN_PRIVATE_STATE PINNED_ROUTINE_STORE "
@@ -109,8 +105,7 @@ def query(args, keys, env=None):
 
 
 def loopback_only(raw):
-    # Read the manager's network namespace too: the observer's private
-    # network alone would not establish that the timer runs offline.
+    # Verify the timer manager's network namespace too.
     names = [line.partition(":")[0].strip() for line in raw.splitlines()[2:]
              if ":" in line]
     return names == ["lo"]
@@ -179,7 +174,7 @@ def check_units(service_pin,timer_pin):
     need("OnCalendar=minutely" in contents[TIMER] and "Type=oneshot" in contents[SERVICE],
          "EXPECTED_SCHEDULER")
     entries = [row.split("=",1)[1] for row in contents[SERVICE] if row.startswith("ExecStart=")]
-    # Only the reviewed scrubbed-environment invocation, not other wrappers.
+    # Pin the scrubbed-environment launcher.
     command = ["/usr/bin/env","-i","/usr/bin/ai-linux-os","--state-dir",
                "%S/ai-linux-os","run-due","--quiet"]
     need(len(entries)==1 and shlex.split(entries[0])==command, "QUIET_UNIT_ENTRY")
@@ -216,8 +211,7 @@ class Manager:
             need(len(selected)<=1,"MANAGER_STATE_ENV")
             if selected:
                 need(Path(selected[0]).resolve(strict=True)==self.home/suffix,"MANAGER_STATE_ENV")
-        # A stale Persistent= stamp could cause immediate catch-up instead of
-        # the intended fresh calendar activation.
+        # Reject stale catch-up stamps.
         self.stamp=self.home/".local/share/systemd/timers"/("stamp-"+TIMER)
         need(not os.path.lexists(self.stamp),"FRESH_TIMER_STAMP")
         return self.home/".local/state/ai-linux-os"
@@ -231,10 +225,16 @@ class Manager:
                  (not p or (u==SERVICE and p==str(d)==str(d.resolve()) and
                  sha256(read(d,owner=0,bound=600)).hexdigest()=="65ada61f9dc2af8c0cf87c3c71fe0eea50a664c07d451cb478238aed64f1cf41")),
                  "INSTALLED_UNIT_SHAPE")
-        need(self.show(TIMER,"Unit")=={"Unit":SERVICE}
-             and self.show(SERVICE,"TriggeredBy","Type","Restart")=={
-                 "TriggeredBy":TIMER,"Type":"oneshot","Restart":"no"},
-             "TIMER_OWNS_SERVICE")
+        timer = self.show(TIMER,"Unit")
+        if timer != {"Unit":SERVICE}:
+            need(timer.get("Unit")==SERVICE,"TIMER_LINK_TARGET")
+            raise Blocked("TIMER_OWNS_SERVICE")
+        service = self.show(SERVICE,"TriggeredBy","Type","Restart")
+        if service != {"TriggeredBy":TIMER,"Type":"oneshot","Restart":"no"}:
+            need(service.get("TriggeredBy")==TIMER,"TIMER_LINK_TRIGGERED_BY")
+            need(service.get("Type")=="oneshot","TIMER_LINK_TYPE")
+            need(service.get("Restart")=="no","TIMER_LINK_RESTART")
+            raise Blocked("TIMER_OWNS_SERVICE")
 
     def turn_on(self):
         # Never invoke a start operation on the service.
@@ -266,7 +266,7 @@ class Manager:
         return Invocation(first,end,code,status,results["Result"],results["ConditionResult"])
 
     def workbench_closed(self):
-        # The quiet leaf can be present during a sample. No open/listen process may be.
+        # Allow only the quiet run-due leaf.
         for p in Path("/proc").iterdir():
             if not p.name.isdigit():
                 continue
@@ -394,13 +394,12 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
         failed_phase=phase
         track("CLEANUP")
         if armed:
-            # Revoke before waiting on systemd, even if its bus is failing.
+            # Revoke even if the bus is failing.
             try:
                 consent.unlink()
             finally:
                 manager.turn_off()
-        # Never blanket-remove a home. If an unexpected entry exists, block
-        # and let the host discard the entire private overlay.
+        # Block on extra files; discard the overlay, not the home.
         entries={p.name for p in state.iterdir()}
         need(entries <= {DB}, "CLEAN_SQLITE_STATE")
         if DB in entries:

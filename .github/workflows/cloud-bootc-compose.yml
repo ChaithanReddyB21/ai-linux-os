@@ -121,13 +121,13 @@ jobs:
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=TIMER_HELPERS_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_overlay.py" > "$work/timer_overlay.py"
-          echo '38968bfca9971a516c71821c57312fe222795d569b06f776aeac8eb7ec7f3f1b  ../timer_overlay.py' | sha256sum --check --status
+          echo 'efa296ed797614271a20327ee30f1b69b0fed19ebd99ee74c47d250f3150711c  ../timer_overlay.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_login_ready.py.in" > "$work/timer_login_ready.py.in"
           echo 'eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  ../timer_login_ready.py.in' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/guest_timer_probe.py" > "$work/guest_timer_probe.py"
-          echo 'd49c16e8b10f5d2f6a33e95998ed48b2939c71dfce9801b9b197a9382410d99a  ../guest_timer_probe.py' | sha256sum --check --status
+          echo '2183f33ed712ed3c25541dad0a1ecce9c3871eb8e452342d20f6bf5216830f38  ../guest_timer_probe.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_timer_overlay.py" > "$work/test_timer_overlay.py"
-          echo 'ae9ae1c6db9d8479ad1fbd715174d80a3130c49bca55d3eb5dc7ae09c0d3254b  ../test_timer_overlay.py' | sha256sum --check --status
+          echo '738235931f21adece97cc4341301ae513544c10641e218c80493bb52b477287d  ../test_timer_overlay.py' | sha256sum --check --status
           gate=TIMER_PAYLOAD_PREFLIGHT
           shape=$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -I -B "$work/timer_overlay.py" --preflight 3>&-)
           [[ "$shape" =~ ^PASS[[:space:]]STATIC_TIMER_OVERLAY[[:space:]]([1-9][0-9]{0,4})[[:space:]]NO_VM$ ]]
@@ -618,13 +618,13 @@ jobs:
           [[ -f "$work/plasma.py" && ! -L "$work/plasma.py" && -O "$work/plasma.py" ]]
           echo "111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697  $work/plasma.py" | sha256sum --check --status
           [[ -f "$work/timer_overlay.py" && ! -L "$work/timer_overlay.py" && -O "$work/timer_overlay.py" ]]
-          echo "38968bfca9971a516c71821c57312fe222795d569b06f776aeac8eb7ec7f3f1b  $work/timer_overlay.py" | sha256sum --check --status
+          echo "efa296ed797614271a20327ee30f1b69b0fed19ebd99ee74c47d250f3150711c  $work/timer_overlay.py" | sha256sum --check --status
           [[ -f "$work/timer_login_ready.py.in" && ! -L "$work/timer_login_ready.py.in" && -O "$work/timer_login_ready.py.in" ]]
           echo "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  $work/timer_login_ready.py.in" | sha256sum --check --status
           [[ -f "$work/guest_timer_probe.py" && ! -L "$work/guest_timer_probe.py" && -O "$work/guest_timer_probe.py" ]]
-          echo "d49c16e8b10f5d2f6a33e95998ed48b2939c71dfce9801b9b197a9382410d99a  $work/guest_timer_probe.py" | sha256sum --check --status
+          echo "2183f33ed712ed3c25541dad0a1ecce9c3871eb8e452342d20f6bf5216830f38  $work/guest_timer_probe.py" | sha256sum --check --status
           [[ -f "$work/test_timer_overlay.py" && ! -L "$work/test_timer_overlay.py" && -O "$work/test_timer_overlay.py" ]]
-          echo "ae9ae1c6db9d8479ad1fbd715174d80a3130c49bca55d3eb5dc7ae09c0d3254b  $work/test_timer_overlay.py" | sha256sum --check --status
+          echo "738235931f21adece97cc4341301ae513544c10641e218c80493bb52b477287d  $work/test_timer_overlay.py" | sha256sum --check --status
           home=$(mktemp -d "$work/timer-home.XXXXXXXX")
           receipt=$(mktemp "$home/receipt.XXXXXXXX")
           gate=DUSK_TIMER_VM
@@ -646,6 +646,8 @@ jobs:
                    b'FIRST_EPOCH', b'SECOND_EPOCH', b'CLEANUP', b'QMP', b'DISK', b'MALFORMED',
                    b'SERIAL_SETUP', b'SERIAL_WATCHER', b'SERIAL_PROBE', b'SERIAL_LIMIT', b'SERIAL_READ',
                    b'ADMISSION_UNIT_SHAPE', b'ADMISSION_UNIT_LINK', b'ADMISSION_PROPERTY_SHAPE',
+                   b'ADMISSION_UNIT_LINK_TARGET', b'ADMISSION_UNIT_LINK_TRIGGERED_BY',
+                   b'ADMISSION_UNIT_LINK_TYPE', b'ADMISSION_UNIT_LINK_RESTART',
                    b'ADMISSION_TYPED_SHAPE', b'ADMISSION_DEFAULT_OFF', b'ADMISSION_WORKBENCH_OPEN',
                    b'ADMISSION_QUERY_FAILED', b'ADMISSION_QUERY_TIMEOUT')
           if rc == 0 and got == passed + b'\n':
