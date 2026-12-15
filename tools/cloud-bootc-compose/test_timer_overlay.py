@@ -1,10 +1,15 @@
 """Does not boot QEMU or run any actual systemd unit."""
 import base64
+import errno
 import contextlib
 import io
 import json
 from pathlib import Path
+import os
+import pty
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -68,21 +73,68 @@ class Offline(unittest.TestCase):
                 code=compile(program(u),"<envelope>","exec")
                 self.assertIsNotNone(code)
 
-    def test_envelope_does_not_run_wrong_payload(self):
+    def pty_run(self, code, preceding=b""):
+        master,slave=pty.openpty()
+        try:
+            try:
+                if preceding:
+                    self.assertEqual(os.write(slave,preceding),len(preceding))
+                result=subprocess.run([sys.executable,"-I","-B","-"],input=code.encode(),
+                                      stdout=slave,stderr=subprocess.PIPE,timeout=5)
+            finally:
+                os.close(slave)
+            blocks=[]
+            while True:
+                try:
+                    data=os.read(master,4096)
+                except OSError as exc:
+                    if exc.errno==errno.EIO: break
+                    raise
+                if not data: break
+                blocks.append(data)
+            return result.returncode,b"".join(blocks),result.stderr
+        finally:
+            os.close(master)
+
+    def test_pty_envelope_auth_and_truncation(self):
         args=["dummy","--test-only",NONCE]
-        code=a.envelope(b"print('PARTIAL')",args)
-        out=io.StringIO()
-        with patch.object(a.sys,"argv",["before"]),contextlib.redirect_stdout(out):
-            exec(code,{})
-        self.assertEqual(out.getvalue(),f"DUSK-WATCH:{NONCE}:BEGIN\nPARTIAL\nDUSK-WATCH:{NONCE}:READY\n")
-        with self.assertRaisesRegex(SystemExit,"^1$"):
-            with contextlib.redirect_stdout(io.StringIO()) as rejected:
-                exec(code.replace(a.hashlib.sha256(b"print('PARTIAL')").hexdigest(),"0"*64),{})
-        self.assertEqual(out.getvalue(),f"DUSK-WATCH:{NONCE}:BEGIN\nPARTIAL\nDUSK-WATCH:{NONCE}:READY\n")
+        code=a.envelope(b"print('PARTIAL',flush=True)",args)
+        begin=f"\r\nDUSK-WATCH:{NONCE}:BEGIN\r\n".encode()
+        ready=f"\r\nDUSK-WATCH:{NONCE}:READY\r\n".encode()
+        reject=f"\r\nDUSK-WATCH:{NONCE}:REJECT\r\n".encode()
+        pre=b"undelimited tty note"
+        setup=b"\r\n".join(self.markers()[:8])+b"\r\n"
+        self.assertEqual(self.pty_run(code,pre),(0,pre+begin+b"PARTIAL\r\n"+ready,b""))
+        self.assertEqual(a.transcript(setup+pre+begin+b"PARTIAL\r\n"+ready,NONCE),"USER_MANAGER")
+        self.assertEqual(a.transcript(setup+pre+begin[2:]+b"PARTIAL\r\n"+ready,NONCE),"SERIAL_WATCHER")
+        hashed=a.hashlib.sha256(b"print('PARTIAL',flush=True)").hexdigest()
+        zchunk=base64.b64encode(a.zlib.compress(b"print('PARTIAL',flush=True)",9)).decode()
+        for mutated in (code.replace(hashed,"0"*64),code.replace(zchunk,"!"),
+                        code.replace(zchunk,"dXNlLW5laXRoZXI="),
+                        a.envelope(b"raise RuntimeError('PRIVATE')",args),
+                        a.envelope(b"sys.exit('PRIVATE')",args)):
+            self.assertEqual(self.pty_run(mutated,pre),(1,pre+begin+reject,b""))
+            self.assertEqual(a.transcript(setup+pre+begin+reject,NONCE),"WATCHER")
         with self.assertRaises(a.Rejected):
             a.envelope(b"x"*20001,args)
         with self.assertRaises(a.Rejected):
             a.arguments(self.plasma,a.os.urandom(19000),a.os.urandom(19000),"tcg",NONCE)
+
+    def test_pty_probe_fixture_build_read_failure_is_sealed(self):
+        code=a.envelope(b"print('SHOULD_NOT_EXECUTE')",["dummy","--test-only",NONCE,*a.ASSETS],
+                        check_build=True)
+        # Synthetic fault injection. This avoids reading anything on the actual host.
+        code=code.replace("with open('/usr/lib/ai-linux-os/BUILD-INFO.json','rb') as m:",
+                          "raise OSError('PRIVATE');\n    with open('/dev/null','rb') as m:")
+        begin=f"\r\nDUSK-PROBE:{NONCE}:BEGIN\r\n".encode()
+        reject=f"\r\nDUSK-PROBE:{NONCE}:REJECT\r\n".encode()
+        self.assertEqual(self.pty_run(code),(1,begin+reject,b""))
+        prefix=b"\n".join(self.markers()[:10])+b"\n"
+        self.assertEqual(a.transcript(prefix+begin+reject,NONCE),"USER_MANAGER")
+        notty=subprocess.run([sys.executable,"-I","-B","-"],input=code.encode(),
+                             capture_output=True,timeout=5)
+        self.assertNotEqual(notty.returncode,0)
+        self.assertEqual(notty.stdout,b"")
 
     @staticmethod
     def markers():
@@ -124,7 +176,7 @@ class Offline(unittest.TestCase):
         for line in (reject("DUSK-PROBE").replace(NONCE.encode(),b"b"*32),
                      reject("DUSK-PROBE")+b" PRIVATE",reject("DUSK-PROBE")+b"\0",
                      b"DUSK-WATCH:"+NONCE.encode()+b":REJECT",b"DUSK-TIMER:evil"):
-            self.assertEqual(a.transcript(b"\n".join(stages[:13]+[line])+b"\n",NONCE),"MALFORMED")
+            self.assertEqual(a.transcript(b"\n".join(stages[:13]+[line])+b"\n",NONCE),"SERIAL_PROBE")
 
     def test_probe_diag_is_failure_only_bound_to_stage_no_raw_reasons(self):
         stages=self.markers()
@@ -145,11 +197,19 @@ class Offline(unittest.TestCase):
                           [emit(phase,"PRIVATE_PATH"),reject],
                           [msg.replace(NONCE.encode(),b"c"*32),reject]):
                 bad=b"\n".join(stages[:count]+extra)+b"\n"
-                with self.assertRaisesRegex(a.Rejected,"^MALFORMED$"):
+                with self.assertRaisesRegex(a.Rejected,"^SERIAL_PROBE$"):
                     a.markers(bad,NONCE)
 
+    def test_wire_rejection_stages_are_distinct_and_never_pass(self):
+        stages=self.markers()
+        for n,label in ((3,"SERIAL_SETUP"),(8,"SERIAL_WATCHER"),(11,"SERIAL_PROBE")):
+            row=b"DUSK-PROBE:"+NONCE.encode()+b":unexpected"
+            raw=b"\n".join(stages[:n]+[row])+b"\n"
+            self.assertEqual(a.transcript(raw,NONCE),label)
+            with self.assertRaisesRegex(a.Rejected,"^"+label+"$"):
+                a.markers(raw,NONCE)
+
     def test_only_fixed_blocked_stdout_no_stderr(self):
-        import subprocess,sys
         r=subprocess.run([sys.executable,"-I","-B",str(Path(__file__).with_name("timer_overlay.py")),"INVALID"],capture_output=True,check=False)
         self.assertEqual((r.returncode,r.stdout,r.stderr),(1,b"BLOCKED TIMER_HOST\n",b""))
 
@@ -195,4 +255,3 @@ class Offline(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
-

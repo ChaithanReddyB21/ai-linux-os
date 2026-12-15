@@ -39,7 +39,8 @@ WATCH = ("BEGIN", "READY")
 PROBE_BEGIN = "BEGIN"
 PROBE_DONE = "VERIFIED"
 LABELS = frozenset(("HOST", "BOOT_SETUP", "WATCHER", "USER_MANAGER", "ADMISSION", "SEED",
-                    "FIRST_EPOCH", "SECOND_EPOCH", "CLEANUP", "QMP", "DISK", "MALFORMED"))
+                    "FIRST_EPOCH", "SECOND_EPOCH", "CLEANUP", "QMP", "DISK", "MALFORMED",
+                    "SERIAL_SETUP", "SERIAL_WATCHER", "SERIAL_PROBE", "SERIAL_LIMIT", "SERIAL_READ"))
 PREFIXES = (b"DUSKDESK:", b"DUSK-WATCH:", b"DUSK-PROBE:", b"DUSK-TIMER:", b"DUSK-TIMER-DIAG:")
 DIAG = {
     "LOGIN": "USER_MANAGER", "USER_MANAGER": "USER_MANAGER",
@@ -109,21 +110,25 @@ def envelope(body, argv, check_build=False):
     after="VERIFIED" if check_build else "READY"
     announce=role+":"+argv[2]+":"
     return (
-        "import base64,hashlib,sys,zlib\n"
-        f"def report(s): print({announce!r}+s,flush=True)\n"
+        "import base64,hashlib,os,sys,termios,zlib\n"
+        "def report(s):\n"
+        "    if not os.isatty(1): raise OSError('fixture terminal required')\n"
+        "    sys.stdout.flush()\n"
+        f"    record=('\\n'+{announce!r}+s+'\\n').encode('ascii')\n"
+        "    if os.write(1,record)!=len(record): raise OSError('fixture terminal short write')\n"
+        "    termios.tcdrain(1)\n"
         "report('BEGIN')\n"
-        "o=zlib.decompressobj()\n"
-        f"b=o.decompress(base64.b64decode({data!r},validate=True),{len(body)+1})\n"
-        f"if len(b)!={len(body)} or not o.eof or o.unused_data or o.unconsumed_tail"
-        f" or hashlib.sha256(b).hexdigest()!={hashlib.sha256(body).hexdigest()!r}:\n"
-        "    report('REJECT'); sys.exit(1)\n"
-        + (("from pathlib import Path\n"
-          "with open('/usr/lib/ai-linux-os/BUILD-INFO.json','rb') as m:\n"
-          "    manifest=m.read(65537)\n"
-          f"if len(manifest)>65536 or hashlib.sha256(manifest).hexdigest()!={BUILD!r}:\n"
-          "    report('REJECT'); sys.exit(1)\n") if check_build else "") +
-        f"sys.argv={argv!r}\n"
         "try:\n"
+        "    o=zlib.decompressobj()\n"
+        f"    b=o.decompress(base64.b64decode({data!r},validate=True),{len(body)+1})\n"
+        f"    if len(b)!={len(body)} or not o.eof or o.unused_data or o.unconsumed_tail"
+        f" or hashlib.sha256(b).hexdigest()!={hashlib.sha256(body).hexdigest()!r}:\n"
+        "        raise ValueError('fixture payload rejected')\n"
+        + (("    with open('/usr/lib/ai-linux-os/BUILD-INFO.json','rb') as m:\n"
+          "        manifest=m.read(65537)\n"
+          f"    if len(manifest)>65536 or hashlib.sha256(manifest).hexdigest()!={BUILD!r}:\n"
+          "        raise ValueError('fixture manifest rejected')\n") if check_build else "") +
+        f"    sys.argv={argv!r}\n"
         "    exec(compile(b,'<private-fixture>','exec'),{'__name__':'__main__'})\n"
         "except (Exception,SystemExit):\n"
         "    report('REJECT'); sys.exit(1)\n"
@@ -208,13 +213,17 @@ def transcript(data,nonce):
         if i<=probe_i: return "USER_MANAGER"
         return ("ADMISSION","SEED","FIRST_EPOCH","SECOND_EPOCH",
                 "CLEANUP","CLEANUP","CLEANUP","QMP")[i-probe_i-1]
+    def protocol_issue(i):
+        if i<setup_i: return "SERIAL_SETUP"
+        if i<watch_i: return "SERIAL_WATCHER"
+        return "SERIAL_PROBE"
     rows=[row.removesuffix(b"\r") for row in data.split(b"\n")[:-1]
           if row.startswith((*PREFIXES,b"BLOCKED "))]
     tail=data.rsplit(b"\n",1)[-1]
     i=0
     for j,row in enumerate(rows):
         if i>=len(expected):
-            return "MALFORMED"
+            return "SERIAL_PROBE"
         if row==expected[i]:
             i+=1
             continue
@@ -241,9 +250,9 @@ def transcript(data,nonce):
             # the prior public phase; do not relay the diagnostic string.
             if m and m[1]==b"CLEANUP" and m[2].decode("ascii") in REASONS and i>=probe_i+2:
                 return "CLEANUP"
-        return "MALFORMED"
+        return protocol_issue(i)
     if i==len(expected):
-        return "COMPLETE" if not tail and data.endswith(b"\n") else "MALFORMED"
+        return "COMPLETE" if not tail and data.endswith(b"\n") else "SERIAL_PROBE"
     # An unfinished final line may explain a timeout, but cannot be trusted.
     return pending(i)
 
@@ -305,14 +314,14 @@ def guest(plasma,watcher,probe,work,nonce):
                     child.wait(timeout=12)
             child.stdin.close()
     if noisy:
-        raise Rejected("MALFORMED")
+        raise Rejected("SERIAL_LIMIT")
     # First establish the bounded guest phase even when QMP exit was not clean.
     # A complete transcript is not success: the original shutdown verifier is
     # still mandatory, where a late timeout also cannot become a pass.
     try:
         serial_raw=bounded(serial,SERIAL_CAP)
     except (OSError,Rejected) as exc:
-        raise Rejected("MALFORMED") from exc
+        raise Rejected("SERIAL_READ") from exc
     markers(serial_raw,nonce)
     need(not timed_out,"QMP")
     try:

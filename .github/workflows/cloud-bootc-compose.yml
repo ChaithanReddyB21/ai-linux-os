@@ -121,13 +121,13 @@ jobs:
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=TIMER_HELPERS_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_overlay.py" > "$work/timer_overlay.py"
-          echo 'eb2aaf4990cde5eb785fc91e1801803de118187eebef7d947bf601ab52c1a678  ../timer_overlay.py' | sha256sum --check --status
+          echo 'b66c79e8625490a55bc161f60fe534307ab02c454d9f3bb731ba3ef2e618c893  ../timer_overlay.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_login_ready.py.in" > "$work/timer_login_ready.py.in"
           echo 'eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  ../timer_login_ready.py.in' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/guest_timer_probe.py" > "$work/guest_timer_probe.py"
           echo '953e953b93796c2821cdcb184f14c12b6636351da661027b348d3595fd93ff76  ../guest_timer_probe.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_timer_overlay.py" > "$work/test_timer_overlay.py"
-          echo '21b57f2d784ec978a18c94cd0b0fcf91a9e875191650bbd29d4624a915dce20b  ../test_timer_overlay.py' | sha256sum --check --status
+          echo '6a3d24c7d4f5b5c50a99f644b50b3f01fbd80a169034c6a10a5481cab3d2c23c  ../test_timer_overlay.py' | sha256sum --check --status
           gate=TIMER_PAYLOAD_PREFLIGHT
           shape=$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -I -B "$work/timer_overlay.py" --preflight 3>&-)
           [[ "$shape" =~ ^PASS[[:space:]]STATIC_TIMER_OVERLAY[[:space:]]([1-9][0-9]{0,4})[[:space:]]NO_VM$ ]]
@@ -595,13 +595,13 @@ jobs:
           [[ -f "$work/plasma.py" && ! -L "$work/plasma.py" && -O "$work/plasma.py" ]]
           echo "111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697  $work/plasma.py" | sha256sum --check --status
           [[ -f "$work/timer_overlay.py" && ! -L "$work/timer_overlay.py" && -O "$work/timer_overlay.py" ]]
-          echo "eb2aaf4990cde5eb785fc91e1801803de118187eebef7d947bf601ab52c1a678  $work/timer_overlay.py" | sha256sum --check --status
+          echo "b66c79e8625490a55bc161f60fe534307ab02c454d9f3bb731ba3ef2e618c893  $work/timer_overlay.py" | sha256sum --check --status
           [[ -f "$work/timer_login_ready.py.in" && ! -L "$work/timer_login_ready.py.in" && -O "$work/timer_login_ready.py.in" ]]
           echo "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  $work/timer_login_ready.py.in" | sha256sum --check --status
           [[ -f "$work/guest_timer_probe.py" && ! -L "$work/guest_timer_probe.py" && -O "$work/guest_timer_probe.py" ]]
           echo "953e953b93796c2821cdcb184f14c12b6636351da661027b348d3595fd93ff76  $work/guest_timer_probe.py" | sha256sum --check --status
           [[ -f "$work/test_timer_overlay.py" && ! -L "$work/test_timer_overlay.py" && -O "$work/test_timer_overlay.py" ]]
-          echo "21b57f2d784ec978a18c94cd0b0fcf91a9e875191650bbd29d4624a915dce20b  $work/test_timer_overlay.py" | sha256sum --check --status
+          echo "6a3d24c7d4f5b5c50a99f644b50b3f01fbd80a169034c6a10a5481cab3d2c23c  $work/test_timer_overlay.py" | sha256sum --check --status
           home=$(mktemp -d "$work/timer-home.XXXXXXXX")
           receipt=$(mktemp "$home/receipt.XXXXXXXX")
           gate=DUSK_TIMER_VM
@@ -620,7 +620,8 @@ jobs:
           rc = int(sys.argv[2])
           passed = b'PASS PRIVATE_TIMER_TWO_EPOCHS DUE_ONCE OPTED_OUT GUEST_POWEROFF BASE_UNCHANGED'
           codes = (b'HOST', b'BOOT_SETUP', b'WATCHER', b'USER_MANAGER', b'ADMISSION', b'SEED',
-                   b'FIRST_EPOCH', b'SECOND_EPOCH', b'CLEANUP', b'QMP', b'DISK', b'MALFORMED')
+                   b'FIRST_EPOCH', b'SECOND_EPOCH', b'CLEANUP', b'QMP', b'DISK', b'MALFORMED',
+                   b'SERIAL_SETUP', b'SERIAL_WATCHER', b'SERIAL_PROBE', b'SERIAL_LIMIT', b'SERIAL_READ')
           if rc == 0 and got == passed + b'\n':
               print(passed.decode('ascii'))
           elif rc != 0:
@@ -631,12 +632,12 @@ jobs:
                       break
               else:
                   print('BLOCKED TIMER_HOST' if rc in (124, 137) and not got
-                        else 'BLOCKED TIMER_MALFORMED')
+                        else 'BLOCKED TIMER_RECEIPT')
           else:
-              print('BLOCKED TIMER_MALFORMED')
+              print('BLOCKED TIMER_RECEIPT')
           PY_GATE
           )
-          gate=TIMER_BASE_RECHECK
+          gate=TIMER_DISK
           [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
           printf '%s\n' "$verdict" >&3
           if (( rc != 0 )) || [[ "$verdict" != 'PASS PRIVATE_TIMER_TWO_EPOCHS DUE_ONCE OPTED_OUT GUEST_POWEROFF BASE_UNCHANGED' ]]; then
