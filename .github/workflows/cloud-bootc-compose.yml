@@ -157,17 +157,30 @@ jobs:
             [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
           }
           tag=localhost/ai-linux-os:dev-121b2bc29264ef4a
-          gate=SOURCE_OCI_AND_LINT
-          timeout -k 10s 800s python3 -I -B os/build.py image
+          gate=SOURCE_OCI_BUILD
+          if timeout -k 10s 800s python3 -I -B os/build.py image 3>&-; then
+            echo 'PASS SOURCE_OCI_BUILD' >&3
+          else
+            rc=$?
+            case "$rc" in
+              124) echo 'BLOCKED SOURCE_OCI_BUILD_TIMEOUT' >&3 ;;
+              137) echo 'BLOCKED SOURCE_OCI_BUILD_KILLED' >&3 ;;
+              *) echo 'BLOCKED SOURCE_OCI_BUILD' >&3 ;;
+            esac
+            exit "$rc"
+          fi
+          gate=SOURCE_OCI_INSPECT
           inspect_id() {
             "${pod[@]}" image inspect "$1" | jq -er \
               '.[0] | select(.Architecture == "amd64" and .Os == "linux") |
                (.Id // .ID) | sub("^sha256:";"") | select(test("^[a-f0-9]{64}$"))'
           }
-          iid=$(inspect_id "$tag")
-          echo 'PASS SOURCE_OCI_AND_LINT' >&3
+          iid=$(inspect_id "$tag" 3>&-)
           [[ "$iid" =~ ^[a-f0-9]{64}$ ]]
+          gate=SOURCE_OCI_OUTPUT
           printf 'image=%s\n' "$iid" >> "$GITHUB_OUTPUT"
+          echo 'PASS SOURCE_OCI_INSPECT' >&3
+          echo 'PASS SOURCE_OCI_AND_LINT' >&3
       - name: Validate network-free disk plan and labels
         id: plan
         env:
