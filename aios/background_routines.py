@@ -32,6 +32,8 @@ _SERVICE_QUERY = (
 )
 _SERVICE_FILE = Path("/usr/lib/systemd/user/dusk-routine.service")
 _SERVICE_SHA256 = "be312174712470cc3c3fc26ff150333656f9c73a72d8c733e455db9bcd48e39e"
+_FEDORA_STOP_DROPIN = _SERVICE_FILE.parent / "service.d/10-timeout-abort.conf"
+_FEDORA_STOP_DROPIN_SHA256 = "65ada61f9dc2af8c0cf87c3c71fe0eea50a664c07d451cb478238aed64f1cf41"
 _SESSION_FIELDS = ("User", "Class", "Remote", "Active")
 
 
@@ -110,20 +112,31 @@ def _timer_fields(raw: str) -> dict[str, str]:
     return fields
 
 
-def _pinned_service_file() -> bool:
-    fd = os.open(_SERVICE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def _pinned_root_unit_file(path: Path, digest: str) -> bool:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         entry = os.fstat(stream.fileno())
-        return (stat.S_ISREG(entry.st_mode) and entry.st_uid == 0 and not entry.st_mode & 0o022
-                and 0 < entry.st_size <= 1024
-                and hashlib.sha256(stream.read(1025)).hexdigest() == _SERVICE_SHA256)
+        return (stat.S_ISREG(entry.st_mode) and entry.st_uid == 0 and entry.st_nlink == 1
+                and not entry.st_mode & 0o022 and 0 < entry.st_size <= 1024
+                and hashlib.sha256(stream.read(1025)).hexdigest() == digest)
+
+
+def _pinned_service_file() -> bool:
+    return _pinned_root_unit_file(_SERVICE_FILE, _SERVICE_SHA256)
 
 
 def _service_loaded(env: dict[str, str], deadline: float) -> bool:
-    return _fields(_query(_SERVICE_QUERY, env, deadline), _SERVICE_FIELDS) == {
-        "LoadState": "loaded", "FragmentPath": str(_SERVICE_FILE), "DropInPaths": "",
-        "Type": "oneshot", "Restart": "no",
-    }
+    fields = _fields(_query(_SERVICE_QUERY, env, deadline), _SERVICE_FIELDS)
+    dropin = fields.pop("DropInPaths")
+    if fields != {"LoadState": "loaded", "FragmentPath": str(_SERVICE_FILE),
+                  "Type": "oneshot", "Restart": "no"}:
+        return False
+    # Fedora's stock override only sets TimeoutStopFailureMode=abort. Never
+    # read a path reported by the manager other than this exact package file.
+    return (not dropin or
+            (dropin == str(_FEDORA_STOP_DROPIN)
+             and _FEDORA_STOP_DROPIN.resolve(strict=True) == _FEDORA_STOP_DROPIN
+             and _pinned_root_unit_file(_FEDORA_STOP_DROPIN, _FEDORA_STOP_DROPIN_SHA256)))
 
 
 def _active_local_session(session_id: str, uid: int, env: dict[str, str], deadline: float) -> bool:

@@ -1,11 +1,17 @@
 """Status-only tests. No session bus or actual systemd command is used."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+import errno
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -265,6 +271,117 @@ class BackgroundRoutinesTest(unittest.TestCase):
         self.assertEqual(list(self.state.iterdir()), [])
         self.assertNotIn("background_routines", service.project_status())
         self.assertEqual(len(self.commands), 1)
+
+
+class FedoraDropInStatusTest(unittest.TestCase):
+    # A tiny stand-in for the official payload. The product retains its exact
+    # Fedora package hash; only the fixture substitutes its own known digest.
+    body = b"[Service]\nTimeoutStopFailureMode=abort\n"
+    path = Path("/usr/lib/systemd/user/service.d/10-timeout-abort.conf")
+    state = Path("/synthetic/home/.local/state/ai-linux-os")
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+
+    def setUp(self):
+        self.replies = [timer("enabled", "active"), service(DropInPaths=str(self.path)),
+                        conditions(self.state), session(User="1000")]
+        self.start_patch(patch.object(bg.sys, "platform", "linux"))
+        self.start_patch(patch.dict(os.environ, {"XDG_SESSION_ID": "c42"}))
+        self.start_patch(patch.object(bg.os, "geteuid", return_value=1000))
+        self.start_patch(patch.object(bg, "_canonical", side_effect=lambda path: path))
+        self.consent = self.start_patch(patch.object(bg, "_consent", return_value=True))
+        self.start_patch(patch.object(bg, "_bus_environment", return_value=self.env))
+        self.start_patch(patch.object(bg, "_pinned_service_file", return_value=True))
+        self.runner = self.start_patch(patch.object(bg.subprocess, "run", side_effect=self.respond))
+
+    def start_patch(self, fixture):
+        self.addCleanup(fixture.stop)
+        return fixture.start()
+
+    def respond(self, argv, **kwargs):
+        self.assertEqual(kwargs["env"], self.env)
+        self.assertGreater(kwargs["timeout"], 0)
+        self.assertLessEqual(kwargs["timeout"], 0.25)
+        self.assertIn(argv[0], ("/usr/bin/systemctl", "/usr/bin/busctl", "/usr/bin/loginctl"))
+        self.assertTrue({"show", "get-property", "show-session"}.intersection(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout=self.replies.pop(0))
+
+    def result(self):
+        return bg.background_routines_status(self.state, expected_state_dir=self.state)
+
+    @contextmanager
+    def vendor_file(self, *, body=None, uid=0, mode=stat.S_IFREG | 0o644, nlink=1,
+                    alias=None, open_error=None):
+        payload = self.body if body is None else body
+
+        class MemoryFile(io.BytesIO):
+            def fileno(self):
+                return 17
+
+        with (patch.object(Path, "resolve", return_value=alias or self.path) as resolve,
+              patch.object(bg.os, "open", return_value=17, side_effect=open_error) as opened,
+              patch.object(bg.os, "fdopen", return_value=MemoryFile(payload)),
+              patch.object(bg.os, "fstat", return_value=SimpleNamespace(
+                  st_uid=uid, st_mode=mode, st_nlink=nlink, st_size=len(payload))),
+              patch.object(bg, "_FEDORA_STOP_DROPIN_SHA256", hashlib.sha256(self.body).hexdigest())):
+            yield resolve, opened
+
+    def test_exact_reported_fedora_path_is_read_only_and_can_show_on(self):
+        self.assertEqual(bg._FEDORA_STOP_DROPIN, self.path)
+        self.assertEqual(bg._FEDORA_STOP_DROPIN_SHA256,
+                         "65ada61f9dc2af8c0cf87c3c71fe0eea50a664c07d451cb478238aed64f1cf41")
+        with self.vendor_file() as (resolve, opened):
+            self.assertEqual(self.result(), {"state": "on"})
+        resolve.assert_called_once_with(strict=True)
+        opened.assert_called_once_with(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        self.assertEqual(self.runner.call_count, 4)
+
+    def test_empty_list_still_works_and_unexpected_paths_are_not_opened(self):
+        for dropin, expected in (("", "on"), ("/etc/systemd/user/service.d/10-timeout-abort.conf", "unavailable"),
+                                 (f"{self.path} /tmp/local.conf", "unavailable"),
+                                 (f"{self.path} {self.path}", "unavailable")):
+            with self.subTest(dropin=dropin), self.vendor_file() as (resolve, opened):
+                self.replies = [timer("enabled", "active"), service(DropInPaths=dropin),
+                                conditions(self.state), session(User="1000")]
+                self.assertEqual(self.result(), {"state": expected})
+                resolve.assert_not_called()
+                opened.assert_not_called()
+
+    def test_untrusted_bytes_or_file_metadata_cannot_show_on(self):
+        for props in ({"body": self.body + b"# unexpected\n"}, {"uid": 1000}, {"nlink": 2},
+                      {"mode": stat.S_IFREG | 0o666}, {"mode": stat.S_IFDIR | 0o644},
+                      {"alias": Path("/untrusted/link-target")},
+                      {"open_error": OSError(errno.ELOOP, "no symlinks")},
+                      {"open_error": FileNotFoundError("/private/package")}):
+            with self.subTest(props=props), self.vendor_file(**props) as (_, opened):
+                self.replies = [timer("enabled", "active"), service(DropInPaths=str(self.path))]
+                self.assertEqual(self.result(), {"state": "unavailable"})
+                if "alias" in props:
+                    opened.assert_not_called()
+
+    def test_oneshot_and_timer_policy_remain_strict(self):
+        with self.vendor_file() as (_, opened):
+            self.replies = [timer("enabled", "active"), service(DropInPaths=str(self.path), Type="simple")]
+            self.assertEqual(self.result(), {"state": "unavailable"})
+            self.replies = [timer("enabled", "active", DropInPaths=str(self.path))]
+            self.assertEqual(self.result(), {"state": "unavailable"})
+            opened.assert_not_called()
+
+    def test_vendor_does_not_bypass_login_or_final_consent(self):
+        with self.vendor_file():
+            self.replies[-1] = session(User="1000", Remote="yes")
+            self.assertEqual(self.result(), {"state": "unavailable"})
+        with self.vendor_file():
+            self.consent.side_effect = [True, False]
+            self.replies = [timer("enabled", "active"), service(DropInPaths=str(self.path)),
+                            conditions(self.state), session(User="1000")]
+            self.assertEqual(self.result(), {"state": "unavailable"})
+
+    def test_vendor_check_cannot_refresh_the_shared_budget(self):
+        with self.vendor_file(), patch.object(bg.time, "monotonic",
+                                              side_effect=[100.0, 100.01, 100.02, 100.03, 100.04, 100.251]):
+            self.assertEqual(self.result(), {"state": "unavailable"})
+        self.assertEqual(self.runner.call_count, 2)
+
 
 
 if __name__ == "__main__":
