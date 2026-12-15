@@ -96,6 +96,15 @@ jobs:
           echo 'b1324fe04cddb2d95360024d53dbc7b67afcb7b15dacc991241d3660bc1f9bb3  ../boot.py' | sha256sum --check --status
           [[ -r /usr/share/OVMF/OVMF_CODE_4M.fd && -r /usr/share/OVMF/OVMF_VARS_4M.fd ]]
           echo 'PASS PINNED_BOOT_CHECK' >&3
+          gate=ROUTINE_CHECK_SOURCE
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/routine_pair.py" > "$work/routine_pair.py"
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/routine_guest.py.in" > "$work/routine_guest.py.in"
+          printf '%s\n' \
+            '6fabbbf14addeeee17febb6f94c90afdb220e53c9e0416329353aadf72619589  ../routine_pair.py' \
+            '41fa6bbbea50cf0ccdeccc79553e80cf020746f63f5c759d242df8d729a9b134  ../routine_guest.py.in' | sha256sum --check --status
+          [[ "$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" \
+            /usr/bin/python3 -I -B "$work/routine_pair.py" --preflight 3>&-)" == 'PASS STATIC_ROUTINE_PAYLOAD 20622 55106 NO_VM' ]]
+          echo 'PASS PINNED_ROUTINE_PREFLIGHT' >&3
           gate=BOOT_TIMEOUT_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_boot_timeout.py" > "$work/test_boot_timeout.py"
           echo '1aca954bb6c5b0bf52b9b5306f15e3cab09e6e6abc79809f5d113b55ef248ca6  ../test_boot_timeout.py' | sha256sum --check --status
@@ -432,7 +441,7 @@ jobs:
           [[ "$hash" =~ ^[a-f0-9]{64}$ ]]
           echo "PASS DISK_SHA256 $hash" >&3
           printf 'disk=%s\n' "$hash" >> "$GITHUB_OUTPUT"
-      - name: Test cold UEFI boots, enforcing SELinux, persistence and Workbench
+      - name: Test cold UEFI boots, SELinux, Workbench and routine persistence
         id: installed
         env:
           HOSTING: ${{ runner.environment }}
@@ -459,14 +468,26 @@ jobs:
           [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
           [[ -f "$work/boot.py" && ! -L "$work/boot.py" && -O "$work/boot.py" ]]
           echo "b1324fe04cddb2d95360024d53dbc7b67afcb7b15dacc991241d3660bc1f9bb3  $work/boot.py" | sha256sum --check --status
+          gate=ROUTINE_PRIVATE_HANDOFF
+          for helper in routine_pair.py routine_guest.py.in; do
+            [[ -f "$work/$helper" && ! -L "$work/$helper" && -O "$work/$helper" ]]
+          done
+          printf '%s\n' \
+            "6fabbbf14addeeee17febb6f94c90afdb220e53c9e0416329353aadf72619589  $work/routine_pair.py" \
+            "41fa6bbbea50cf0ccdeccc79553e80cf020746f63f5c759d242df8d729a9b134  $work/routine_guest.py.in" | sha256sum --check --status
           gate=BOOT_FREE_SPACE
           [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
-          gate=TWO_COLD_BOOTS
+          gate=PRIVATE_ROUTINE_TWO_COLD_BOOTS
           # An unprivileged guest process: no sudo, no added groups or device permission changes.
           # The VM has no networking or host shares. If KVM is not usable, select TCG.
           mkdir -m 700 "$work/boot-home"
+          receipt="$work/routine-public-proof"
           timeout -k 30s 1800s env -i PATH=/usr/bin:/bin HOME="$work/boot-home" \
-            /usr/bin/python3 -I -B "$work/boot.py" "$disk" >&3 2>&1
+            /usr/bin/python3 -I -B "$work/routine_pair.py" --test-only "$work" "$DUSK_DISK" > "$receipt" 3>&-
+          verdict='PASS PRIVATE_ROUTINE_TWO_COLD_BOOTS DUE_ONCE GUEST_POWEROFF BASE_UNCHANGED'
+          [[ $(stat -c %s "$receipt") -eq $((${#verdict} + 1)) ]]
+          printf '%s\n' "$verdict" | cmp -s - "$receipt"
+          printf '%s\n' "$verdict" >&3
       - name: Verify graphite Plasma theme in a separate offline boot
         id: graphical
         env:

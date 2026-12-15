@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Opt-in, private regression only. No change to installed or graphical acceptance.
+
+Run with Python -I -B. --preflight does not start any virtual machine.
+--test-only STAGE SHA256 requires the existing trusted, disposable compose stage.
+"""
+import base64
+import contextlib
+import hashlib
+import io
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+import types
+
+
+HERE = Path(__file__).resolve().parent
+BOOT_SHA = "b1324fe04cddb2d95360024d53dbc7b67afcb7b15dacc991241d3660bc1f9bb3"
+GUEST_SHA = "41fa6bbbea50cf0ccdeccc79553e80cf020746f63f5c759d242df8d729a9b134"
+UNIT = "systemd.extra-unit.dusk-check.service"
+ANCHOR = 'emit("BOOT:" + boot)\n'
+LABEL = "DUSK-ROUTINE:"
+LIMIT = 65535 - 8192  # Leave room for non-OEM SMBIOS tables. Not a firmware guarantee.
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("routine regression rejected")
+
+
+def pinned(path, expected):
+    require(path.is_file() and not path.is_symlink())
+    data = path.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == expected)
+    return data
+
+
+def private_boot():
+    # A private namespace avoids modifying the stock boot or Plasma modules.
+    # Use exactly the checked bytes; do not import side files or a cached .pyc.
+    path = HERE / "boot.py"
+    source = pinned(path, BOOT_SHA)
+    module = types.ModuleType("_dusk_routine_boot")
+    module.__file__ = str(path)
+    exec(compile(source, str(path), "exec"), vars(module))
+    return module
+
+
+def candidate_args(boot, guest, args, nonce, phase):
+    """Override only the private test unit; keep original boot and VM constraints."""
+    unit = boot.probe_unit(nonce, phase)
+    encoded, = re.findall(r"^StandardInputData=(\S+)$", unit, re.M)
+    script = base64.b64decode(encoded, validate=True).decode("ascii")
+    require(script.count(ANCHOR) == 1 and unit.count(encoded) == 1)
+    candidate = script.replace(ANCHOR, ANCHOR + guest)
+    compile(candidate, "<routine-guest>", "exec")
+    packed = unit.replace(encoded, base64.b64encode(candidate.encode("ascii")).decode("ascii"))
+    out = list(args)
+    indexes = [i + 1 for i, arg in enumerate(args) if arg == "-smbios"]
+    require(len(indexes) == 2 and args[indexes[0]] == boot.credential(UNIT, unit)[-1])
+    out[indexes[0]] = boot.credential(UNIT, packed)[-1]
+    fields = [out[i] for i in indexes]
+    prefix = "type=11,value="
+    require(all(s.startswith(prefix) and s.isascii() and "," not in s[len(prefix):]
+                for s in fields))
+    size = 6 + sum(len(s) - len(prefix) + 1 for s in fields)
+    require(size <= LIMIT)
+    return out, size
+
+
+def read_receipt(serial, nonce, phase, boot_id):
+    # Called only AFTER pinned start() has checked original markers + QMP poweroff.
+    tag = f"DUSK:{nonce}:{phase}:"
+    lines = [s for s in serial.splitlines() if s.startswith(("DUSK:", LABEL))]
+    require(all(s.startswith((tag, LABEL)) for s in lines))
+    i, = [i for i, s in enumerate(lines) if s.startswith(LABEL)]
+    require(0 < i < len(lines)-1 and lines[i-1] == tag + "BOOT:" + boot_id)
+    require(lines[i+1] in (tag + "DISPLAY_MANAGER_ACTIVE", tag + "DISPLAY_MANAGER_UNCONFIRMED"))
+    stage = "ROUTINE_SEEDED" if phase == 1 else "ROUTINE_DUE_ONCE"
+    prefix = f"{LABEL}{nonce}:{phase}:{stage}:{boot_id}:"
+    seal = lines[i].removeprefix(prefix)
+    require(lines[i].startswith(prefix) and re.fullmatch("[a-f0-9]{64}", seal))
+    return seal
+
+
+def prepare():
+    boot = private_boot()
+    guest = pinned(HERE / "routine_guest.py.in", GUEST_SHA).decode("ascii")
+    sizes = []
+    for phase in (1, 2):
+        nonce = "a" * 32
+        args = boot.vm_args("tcg", nonce, phase)
+        sizes.append(candidate_args(boot, guest, args, nonce, phase)[1])
+    return boot, guest, sizes
+
+
+def run_pair(boot, guest, disk):
+    # The private module's stock verify() still owns its ephemeral overlay,
+    # nonce, bounds, cold launches, QMP, shutdown, qemu-img and base integrity.
+    original_args, original_start = boot.vm_args, boot.start
+    seed = None
+    completed = False
+
+    def vm_args(accel, nonce, phase):
+        args = original_args(accel, nonce, phase)
+        return candidate_args(boot, guest, args, nonce, phase)[0]
+
+    def start(work, accel, nonce, phase, prior):
+        nonlocal seed, completed
+        require(not completed and re.fullmatch("[0-9a-f]{32}", nonce))
+        if phase == 1:
+            require(seed is None and prior == "")
+        else:
+            require(phase == 2 and seed is not None and seed[:2] == (nonce, prior))
+        boot_id = original_start(work, accel, nonce, phase, prior)
+        path = work / "serial"
+        require(path.stat().st_size < 65536)
+        serial = path.read_text(encoding="ascii", errors="replace")
+        seal = read_receipt(serial, nonce, phase, boot_id)
+        if phase == 1:
+            seed = (nonce, boot_id, seal)
+        else:
+            require(boot_id != prior and seal == seed[2])
+            completed = True
+        return boot_id
+
+    boot.vm_args, boot.start = vm_args, start
+    try:
+        # Do not report a stock success when an extra receipt is missing.
+        with contextlib.redirect_stdout(io.StringIO()):
+            boot.verify(disk)
+        require(completed)
+    finally:
+        boot.vm_args, boot.start = original_args, original_start
+
+
+def stage_disk(root, checksum):
+    require(re.fullmatch("[0-9a-f]{64}", checksum))
+    require(root.is_absolute() and re.fullmatch(r"dusk\.[A-Za-z0-9]{8}", root.name))
+    require(root.resolve(strict=True) == root and root.is_dir())
+    st = root.stat()
+    require(st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) == 0o700)
+    disk = root / "out/dusk/dusk.qcow2"
+    require(disk.resolve(strict=True) == disk and disk.is_file())
+    st = disk.stat()
+    require(st.st_uid == os.geteuid() and st.st_nlink == 1)
+    return disk
+
+
+def main(args):
+    require(sys.flags.isolated and sys.dont_write_bytecode)
+    boot, guest, sizes = prepare()
+    if args == ["--preflight"]:
+        print("PASS STATIC_ROUTINE_PAYLOAD", *sizes, "NO_VM")
+        return
+    require(len(args) == 3 and args[0] == "--test-only")
+    require(os.geteuid() != 0 and sys.platform == "linux" and os.uname().machine == "x86_64")
+    require(shutil.disk_usage("/tmp").free >= 8 * 1024**3)
+    disk = stage_disk(Path(args[1]), args[2])
+    boot.check_header(disk)
+    require(boot.digest(disk) == args[2])
+    os.umask(0o077)
+    run_pair(boot, guest, disk)
+    require(boot.digest(disk) == args[2])
+    print("PASS PRIVATE_ROUTINE_TWO_COLD_BOOTS DUE_ONCE GUEST_POWEROFF BASE_UNCHANGED")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Exception:
+        sys.exit("BLOCKED PRIVATE_ROUTINE_REGRESSION")
