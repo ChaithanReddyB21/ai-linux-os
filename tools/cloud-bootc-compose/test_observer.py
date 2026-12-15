@@ -13,6 +13,85 @@ def serial(tag, values, nonce=NONCE):
     return ''.join(tag + ':' + nonce + ':' + item + '\r\n' for item in values).encode()
 
 class Observer(unittest.TestCase):
+    def test_graphite_is_guarded_and_scoped_to_disposable_home(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import hashlib
+        import os
+        from unittest.mock import patch
+        src = p.SETUP[p.SETUP.index("def seed_dusk():"):p.SETUP.index("# Fedora Plasma Welcome")]
+        self.assertLess(p.SETUP.index('"NEW_LOCKED_USER"'), p.SETUP.index(src))
+        for case in ("fresh", "existing", "dangling", "wrong_user", "missing", "unsafe"):
+            with self.subTest(case=case), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                home = root / "home/duskkiosk"
+                cfg = home / ".config"
+                cfg.mkdir(parents=True, mode=0o700)
+                rc = cfg / "plasmarc"
+                unrelated = root / "untouched"
+                if case == "existing":
+                    rc.write_bytes(b"[Theme]\nname=original\n")
+                if case == "dangling":
+                    rc.symlink_to(unrelated)
+                style = root / "usr/share/plasma/desktoptheme/breeze-dark"
+                style.mkdir(parents=True)
+                for name in ("colors", "metadata.json", "plasmarc"):
+                    (style / name).write_bytes(b"style")
+                if case == "missing":
+                    (style / "colors").unlink()
+                if case == "unsafe":
+                    (style / "metadata.json").chmod(0o666)
+                # The existing asset digest and ownership guards stay intact.
+                # CI only fetches verifier sources, so fixture bytes are local.
+                assets = root / "usr/share/ai-linux-os/dusk"
+                assets.mkdir(parents=True)
+                adapted = src
+                for name, raw in (("layout.js", b'})("preview");\n'), ("Dusk.png", b"fixture")):
+                    (assets / name).write_bytes(raw)
+                    adapted, count = re.subn(r'(asset\("' + re.escape(name) + r'", ")[0-9a-f]{64}',
+                                              r'\g<1>' + hashlib.sha256(raw).hexdigest(), adapted)
+                    self.assertEqual(count, 1)
+                old_stat = Path.stat
+                def stat_as_guest(path, *args, **kwargs):
+                    st = old_stat(path, *args, **kwargs)
+                    if path.is_relative_to(root / "usr"):
+                        values = list(st)
+                        values[4] = 0
+                        return os.stat_result(values)
+                    return st
+                calls = []
+                def require(ok, label):
+                    if not ok:
+                        raise p.Failure(label)
+                u = types.SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid(),
+                                          pw_dir="/home/duskkiosk")
+                ns = dict(P=lambda path: root / path.lstrip("/"), stat=stat, os=os,
+                          subprocess=p.subprocess, hashlib=hashlib, u=u, require_fixture=require,
+                          read=lambda *args: calls.append(args),
+                          user="other" if case == "wrong_user" else "duskkiosk")
+                with patch.object(Path, "stat", stat_as_guest):
+                    if case == "fresh":
+                        exec(compile(adapted, "<dusk>", "exec"), ns)
+                        self.assertEqual(rc.read_bytes(), b"[Theme]\nname=breeze-dark\n")
+                        self.assertEqual(stat.S_IMODE(rc.stat().st_mode), 0o600)
+                        self.assertEqual(len(calls), 1)
+                        self.assertEqual(calls[0][0], "/usr/sbin/restorecon")
+                        self.assertIn(str(rc), calls[0])
+                        self.assertEqual((cfg / "kdeglobals").read_bytes(),
+                                         b"[KDE]\nLookAndFeelPackage=org.dusk.fixture\n")
+                    else:
+                        with self.assertRaisesRegex(p.Failure, "^DUSK_LAYOUT$"):
+                            exec(compile(adapted, "<dusk>", "exec"), ns)
+                        self.assertFalse((home / ".local").exists())
+                        self.assertEqual(calls, [])
+                        if case == "existing":
+                            self.assertEqual(rc.read_bytes(), b"[Theme]\nname=original\n")
+                        elif case == "dangling":
+                            self.assertTrue(rc.is_symlink())
+                            self.assertFalse(unrelated.exists())
+                        else:
+                            self.assertFalse(os.path.lexists(rc))
+
     def test_fresh_welcome_seed_is_private_and_exclusive(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -165,7 +244,8 @@ class Observer(unittest.TestCase):
         ns['wayland'] = lambda: failure != 'WAYLAND_SOCKET'
         ns['has_output'] = lambda: failure != 'KWIN_OUTPUT'
         ns['shell_layout'] = lambda: failure != 'SHELL_LAYOUT'
-        ns['dusk_query'] = lambda script: failure != ('DUSK_PANELS' if script == ns['DUSK_PANELS_QUERY'] else 'DUSK_WALLPAPER')
+        queries = {ns[k + '_QUERY']: k for k in ('DUSK_PANELS', 'DUSK_WALLPAPER', 'DUSK_THEME')}
+        ns['dusk_query'] = lambda script: failure != queries[script]
         result = io.StringIO()
         with contextlib.redirect_stdout(result):
             for failure in p.PROBES[:-1]:
@@ -277,7 +357,9 @@ class Observer(unittest.TestCase):
         ns = self.startup(read)
         self.assertIn('widgetById', ns['DUSK_PANELS_QUERY'])
         self.assertIn('readConfig("Image", "")', ns['DUSK_WALLPAPER_QUERY'])
-        for key in ('DUSK_PANELS_QUERY', 'DUSK_WALLPAPER_QUERY'):
+        self.assertEqual(ns['DUSK_THEME_QUERY'],
+                         'print(typeof theme === "string" && theme === "breeze-dark" ? "READY" : "WAIT");')
+        for key in ('DUSK_PANELS_QUERY', 'DUSK_WALLPAPER_QUERY', 'DUSK_THEME_QUERY'):
             script = ns[key]
             for write in ('writeConfig(', 'remove(', 'addWidget(', 'new Panel('):
                 self.assertNotIn(write, script)
@@ -285,6 +367,40 @@ class Observer(unittest.TestCase):
                 self.assertFalse(ns['dusk_query'](script))
             reply = 's "READY"'
             self.assertTrue(ns['dusk_query'](script))
+
+    def test_theme_marker_requires_stable_session_not_a_diagnostic(self):
+        key = "PLASMASHELL_THEME_BREEZE_DARK"
+        self.assertEqual(p.STAGES[-3:], ("SESSION_STABLE", key, "DONE"))
+        prefix = serial("DUSKDESK", p.STAGES[:-2]) + serial("DUSKPROBE", p.PROBES)
+        for wrong in (b"", serial("DUSKDESK", [key], "a" * 32),
+                      serial("DUSKDESK", [key + " PRIVATE"])):
+            with self.assertRaisesRegex(p.Failure, "^NO_" + key + "$"):
+                p.markers(prefix + wrong + serial("DUSKDESK", ["DONE"]), NONCE, True)
+        for invalid in ([key, key, "DONE"], ["DONE", key]):
+            with self.assertRaises(p.Failure):
+                p.markers(prefix + serial("DUSKDESK", invalid), NONCE, True)
+
+    def test_theme_loss_during_stability_never_emits_theme_marker(self):
+        # Exercise the actual observer poll loop with synthetic session results.
+        tail = p.OBSERVE[p.OBSERVE.index('expiry = time.monotonic'):]
+        for loss in (None, 2, 3, 4, 5):
+            events = []
+            samples = iter(None if i == loss else '2' for i in range(6))
+            def check(ok, label):
+                if not ok: raise p.Failure(label)
+                events.append(label)
+            ns = dict(time=types.SimpleNamespace(monotonic=lambda: 0, sleep=lambda n: None),
+                      ready=lambda: next(samples), check=check, emit=events.append,
+                      secure=lambda: True, reached=lambda s: None, nonce=NONCE,
+                      can_graphical=lambda: "YES", drm_state=lambda: "ON")
+            with contextlib.redirect_stdout(io.StringIO()):
+                if loss is None:
+                    exec(compile(tail, '<poll>', 'exec'), ns)
+                    self.assertEqual(events, list(p.STAGES[p.STAGES.index("PLM_LOCAL_WAYLAND"):]))
+                else:
+                    with self.assertRaisesRegex(p.Failure, "^SESSION_STABLE$"):
+                        exec(compile(tail, '<poll>', 'exec'), ns)
+                    self.assertNotIn("PLASMASHELL_THEME_BREEZE_DARK", events)
 
     def test_login_client_and_loss(self):
         def read(cmd, op, *args):

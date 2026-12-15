@@ -108,11 +108,11 @@ jobs:
           echo 'PASS TRIAL_MARKER_REGRESSION' >&3
           gate=PLASMA_CHECK_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/plasma.py" > "$work/plasma.py"
-          echo '30ca0f7fe5e05c462e728ef39755796e071dc81807e141ec9fd7febca9166918  ../plasma.py' | sha256sum --check --status
+          echo '7b0581eb35ff64dc9bb025793dac687d809531b9c1ec1015da5b3fa51e57e734  ../plasma.py' | sha256sum --check --status
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=PLASMA_OBSERVER_REGRESSION
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_observer.py" > "$work/test_observer.py"
-          echo 'd2c9e67581c0498c0509732474cdfdc8e9820d80b452745ffaaeedaf6ea67e67  ../test_observer.py' | sha256sum --check --status
+          echo '8178a6096cc412baba6dad7579a69805915d9b573f23f517012ad2b94e54111a  ../test_observer.py' | sha256sum --check --status
           timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_observer.py"
           echo 'PASS PLASMA_OBSERVER_REGRESSION' >&3
           gate=PLASMA_CAPTURE_REGRESSION
@@ -467,3 +467,61 @@ jobs:
           mkdir -m 700 "$work/boot-home"
           timeout -k 30s 1800s env -i PATH=/usr/bin:/bin HOME="$work/boot-home" \
             /usr/bin/python3 -I -B "$work/boot.py" "$disk" >&3 2>&1
+      - name: Verify graphite Plasma theme in a separate offline boot
+        id: graphical
+        env:
+          HOSTING: ${{ runner.environment }}
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_DISK: ${{ steps.integrity.outputs.disk }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=PLASMA_HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PLASMA_PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          disk="$work/out/dusk/dusk.qcow2"
+          [[ "$DUSK_DISK" =~ ^[a-f0-9]{64}$ ]]
+          [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          for helper in boot.py plasma.py; do
+            [[ -f "$work/$helper" && ! -L "$work/$helper" && -O "$work/$helper" ]]
+          done
+          echo "b1324fe04cddb2d95360024d53dbc7b67afcb7b15dacc991241d3660bc1f9bb3  $work/boot.py" | sha256sum --check --status
+          echo "7b0581eb35ff64dc9bb025793dac687d809531b9c1ec1015da5b3fa51e57e734  $work/plasma.py" | sha256sum --check --status
+          gate=PLASMA_FREE_SPACE
+          [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
+          home=$(mktemp -d "$work/plasma-home.XXXXXXXX")
+          receipt=$(mktemp "$home/receipt.XXXXXXXX")
+          gate=PLASMA_DESKTOP_BOOT
+          # Omitting --frame prevents any screenshot from leaving the disposable verifier.
+          timeout -k 30s 1800s env -i PATH=/usr/bin:/bin HOME="$home" \
+            /usr/bin/python3 -I -B "$work/plasma.py" "$disk" > "$receipt" 3>&-
+          gate=PLASMA_RECEIPT
+          /usr/bin/python3 -I -B - "$receipt" 3>&- <<'PY'
+          import re, sys
+          with open(sys.argv[1], 'rb') as stream:
+              raw = stream.read(1025)
+          lines = raw.splitlines()
+          fixed = [
+              b"PASS GUEST_POWEROFF NO_QMP_STORAGE_FAULTS",
+              b"PASS OVERLAY_CHECK BASE_UNCHANGED",
+              b"PASS PLM_KIOSK_WAYLAND KWIN_SHELL ENFORCING SESSION_STABLE",
+              b"PASS PLASMASHELL_THEME_BREEZE_DARK",
+          ]
+          match = re.fullmatch(rb"PASS QMP_FRAME ([0-9]{3,4})x([0-9]{3,4}) SHA256 [0-9a-f]{64}", lines[-1]) if len(lines) == 5 else None
+          if len(raw) > 1024 or lines[:-1] != fixed or not match:
+              sys.exit(1)
+          w, h = map(int, match.groups())
+          sys.exit(0 if 800 <= w <= 4096 and 540 <= h <= 2560 else 1)
+          PY
+          gate=PLASMA_BASE_RECHECK
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          echo 'PASS GRAPHITE_PLASMA_ACTIVE WAYLAND_STABLE BASE_UNCHANGED' >&3

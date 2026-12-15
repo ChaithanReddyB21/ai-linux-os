@@ -152,7 +152,15 @@ def seed_dusk():
               and stat.S_IMODE(st.st_mode) == 0o600 and path.read_bytes() == data)
         labels.append(str(path))
     cfg = directory(home, ".config")
-    guard(not os.path.lexists(cfg / "plasma-org.kde.plasma.desktop-appletsrc")
+    # Match Windward's dark sky using the stock Plasma shell style only.
+    # Do not switch global themes, overwrite user configs, or install assets.
+    style = P("/usr/share/plasma/desktoptheme/breeze-dark")
+    for name in ("colors", "metadata.json", "plasmarc"):
+        st = (style / name).stat()
+        guard(stat.S_ISREG(st.st_mode) and st.st_uid == 0
+              and not (st.st_mode & 0o022) and st.st_size > 0)
+    guard(not os.path.lexists(cfg / "plasmarc")
+          and not os.path.lexists(cfg / "plasma-org.kde.plasma.desktop-appletsrc")
           and not os.path.lexists(cfg / "kdeglobals"))
     root = home
     for name in (".local", "share", "plasma", "look-and-feel"):
@@ -162,6 +170,7 @@ def seed_dusk():
     file(pkg / "metadata.json", b'{"KPackageStructure":"Plasma/LookAndFeel","KPlugin":{"Id":"org.dusk.fixture","Name":"Dusk test session","Version":"1.0"}}\n')
     file(scripts / "org.kde.plasma.desktop-layout.js", apply)
     file(cfg / "kdeglobals", b"[KDE]\nLookAndFeelPackage=org.dusk.fixture\n")
+    file(cfg / "plasmarc", b"[Theme]\nname=breeze-dark\n")
     read("/usr/sbin/restorecon", *labels)
 try:
     seed_dusk()
@@ -223,7 +232,8 @@ emit("FIXTURE_READY")
 '''
 # Observe from the test account, not from a shell pretending to be a login.
 PROBES = ("USER_SESSION", "LOCAL_SEAT", "PLM_SERVICE", "RUNTIME", "WAYLAND_SOCKET",
-          "SESSION_BUS", "KWIN", "SHELL", "KWIN_OUTPUT", "SHELL_LAYOUT", "DUSK_PANELS", "DUSK_WALLPAPER", "WELCOME_ABSENT", "REPEATED_SESSION")
+          "SESSION_BUS", "KWIN", "SHELL", "KWIN_OUTPUT", "SHELL_LAYOUT", "DUSK_PANELS", "DUSK_WALLPAPER",
+          "DUSK_THEME", "WELCOME_ABSENT", "REPEATED_SESSION")
 SEAT_MISMATCHES = ("USER", "NAME", "TYPE", "CLASS", "SEAT", "ACTIVE", "REMOTE", "STATE",
                    "LOCKEDHINT", "LOCKED", "MISSING", "UNKNOWN")
 UNIT_STATES = ("ACTIVE", "INACTIVE", "FAILED", "MISSING", "MASKED", "PENDING", "UNKNOWN")
@@ -364,6 +374,9 @@ DUSK_WALLPAPER_QUERY = """
     print(screenCount === 1 && found ? "READY" : "WAIT");
 })();
 """
+# Plasma 6.8 exposes the shell's Plasma::Theme::themeName() via "theme".
+# Read the runtime name, not plasmarc. This does not establish pixel colours.
+DUSK_THEME_QUERY = 'print(typeof theme === "string" && theme === "breeze-dark" ? "READY" : "WAIT");'
 def dusk_query(script):
     return bus("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell",
                "evaluateScript", "s", script) == 's "READY"'
@@ -405,6 +418,8 @@ def ready():
         reached("DUSK_PANELS")
         if not dusk_query(DUSK_WALLPAPER_QUERY): return None
         reached("DUSK_WALLPAPER")
+        if not dusk_query(DUSK_THEME_QUERY): return None
+        reached("DUSK_THEME")
         if not no_welcome(): return None
         reached("WELCOME_ABSENT")
         return sid
@@ -499,12 +514,14 @@ for _ in range(4):
     if ready() != current or not secure():
         check(False, "SESSION_STABLE")
 emit("SESSION_STABLE")
+emit("PLASMASHELL_THEME_BREEZE_DARK")
 print("DUSKDISPLAY:" + nonce + ":" + can_graphical() + ":" + drm_state(), flush=True)
 emit("DONE")
 '''
 STAGES = ("BEGIN","UEFI_OSTREE","ENFORCING","DUSK","PLM_PRESENT","FRESH_OVERLAY",
           "NEW_LOCKED_USER","FIXTURE_READY","OBSERVER_NONADMIN","PLM_LOCAL_WAYLAND",
-          "KWIN_SHELL_ALIVE","STILL_ENFORCING","FRAME_READY","SESSION_STABLE","DONE")
+          "KWIN_SHELL_ALIVE","STILL_ENFORCING","FRAME_READY","SESSION_STABLE",
+          "PLASMASHELL_THEME_BREEZE_DARK","DONE")
 
 
 def make_unit(nonce, setup):
@@ -790,6 +807,7 @@ def verify(disk, output=None):
             os.fsync(f.fileno())
         need(base.digest(output)==checksum, "FRAME_COPY")
     print("PASS PLM_KIOSK_WAYLAND KWIN_SHELL ENFORCING SESSION_STABLE")
+    print("PASS PLASMASHELL_THEME_BREEZE_DARK")
     print(f"PASS QMP_FRAME {w}x{h} SHA256 {checksum}")
 
 

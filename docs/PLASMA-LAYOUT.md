@@ -17,6 +17,21 @@ panel configuration. Plasma panels apply across activities.
   a request to the selected theme, not a forced blur. No wallpaper, additional
   processes, animations, polling, or web assets are introduced by the layout.
 
+## Pair Windward with graphite panels (optional)
+
+To soften the bright bar against Windward's night sky, open **System Settings**,
+search for **Plasma Style**, note the current style, choose **Breeze Dark** and
+apply. Choose *Plasma Style*, not *Global Theme*: this changes Plasma surfaces
+(including the dock, tray and popups) without replacing the panel layout,
+application colour scheme or wallpaper. If the style isn't installed, skip
+this step. Restore the previous style from the same page to undo.
+
+The disposable desktop proof requests this style only for its new locked
+test account. A written preference isn't proof of rendering: on the next
+desktop boot, inspect the clock and tray for contrast, the centered dock
+for legibility, and the Agent Desk icon at normal and enlarged display scale.
+The console layout itself still never writes theme settings.
+
 ## Select Windward independently
 
 The original [Windward artwork](../desktop/plasma/Dusk.png) is an optional
