@@ -48,12 +48,13 @@ jobs:
           c454bcea0896e67556176005ff0e2e307ec4e79acd8e327c6569210b575a17a3  tools/guest-action-proof/guest_scanout.py
           911e2350d8a4e59a29045ca0cd5e520deb7875c1481eef212870247c6958bea8  tools/guest-action-proof/tab_backend.py
           b692d7e3ca4fbaec7365d23c482dbcd2f385bb40055a9ed058f1aad518d1533c  tools/guest-action-proof/test_guest_scanout.py
+          5fd152800b6562db63dbc028bdca2244fd72660a06fecebdb23c25345aaaab85  tools/guest-action-proof/test_tab_backend.py
           f54687e97f1b20b19e7e00c3cd5a22bd4c60abf047108bf0d32cb09cf66d19b9  tools/guest-action-proof/test_witness_coordinator.py
           e2ac9370e3cc591eb44ef296209c6503368f9aa2d793969e36ea0cfc465c3aed  tools/guest-action-proof/witness_coordinator.py
           fc575c98dd27b97082a7dcc4286c44bf9191df6c3672cd756afff389bfa137f5  tools/cloud-bootc-compose/boot.py
           111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697  tools/cloud-bootc-compose/plasma.py
           PINS
-          # Only this test module; other fixture tests can open a socketpair.
+          # Only these two test modules; other fixture tests can open a socketpair.
           env -i PATH="$PATH" LC_ALL=C python -I -S -O -B - <<'PY'
           import pathlib
           import sys
@@ -68,9 +69,11 @@ jobs:
           sys.addaudithook(deny_live_io)
           repo = pathlib.Path.cwd()
           sys.path.extend((str(repo / 'tools/guest-action-proof'), str(repo)))
-          suite = unittest.defaultTestLoader.loadTestsFromName('test_witness_coordinator')
-          if suite.countTestCases() != 10:
-              raise SystemExit('unexpected mocked witness test count')
+          suites = [(unittest.defaultTestLoader.loadTestsFromName(name), size)
+                    for name, size in (('test_witness_coordinator', 10), ('test_tab_backend', 13))]
+          if any(suite.countTestCases() != size for suite, size in suites):
+              raise SystemExit('unexpected mocked witness/backend test count')
+          suite = unittest.TestSuite(suite for suite, _ in suites)
           raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
           PY
       - name: Run unit tests

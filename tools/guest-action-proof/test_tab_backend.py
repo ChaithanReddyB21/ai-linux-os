@@ -78,6 +78,55 @@ class TestPrivateTab(TestCase):
         self.assertTrue(f.backend.close(104))
         f.port.abort.assert_called_once()
 
+    def test_closed_guest_receipts_do_not_enter_healthy_replacement(self):
+        from test_witness_coordinator import Contract,DONE,READY,exact_ack,frame
+        from witness_coordinator import Refused
+
+        old=Contract()
+        old.arm()
+        dispatch=Mock()
+        dispatch(old.claim())
+        old_action_ack=old.ack()
+        old_ticket=old.w.issue(*old.caps)
+        old.clock.bump()
+        old_capture_ack=exact_ack(old_ticket)
+        pixels=frame(1)
+        old_frame=old.w.accept(old_ticket,old_capture_ack,pixels,DONE,*old.caps)
+        self.assertTrue(old.w.verified(old_action_ack.peer))
+        self.assertIs(old_frame.peer,old_action_ack.peer)
+        old.w.abort(old_frame.peer)
+        with self.assertRaises(Refused):
+            old.w.verified(old_frame.peer)
+        dispatch.assert_called_once_with("tab")
+
+        new=Contract()
+        new.clock.t=old.clock()
+        new.begin()
+        active_ticket=new.w.issue(*new.caps)
+        self.assertIsNot(old_frame.peer,new.peer)
+        self.assertLess(new.clock()/1_000_000_000-old_frame.captured_at,0.01)
+
+        # Keep the original identity and the new guest's otherwise-valid lease.
+        # Rejection later in either admission path would destroy active_ticket.
+        with self.assertRaises(Refused):
+            new.w.confirm_ack({"id":old_action_ack.request_id,"return":{}},
+                              old_action_ack.peer,new.lease,new.caps[2],True)
+        with self.assertRaises(Refused):
+            new.w.accept(old_ticket,old_capture_ack,pixels,DONE,
+                         old_frame.peer,new.lease,new.caps[2])
+
+        healthy=new.w.accept(active_ticket,exact_ack(active_ticket),frame(0),READY,*new.caps)
+        self.assertEqual(healthy.state,"READY")
+        self.assertIs(healthy.peer,new.peer)
+        self.assertFalse(new.w.verified(new.peer))
+
+        port=Mock()
+        port.read_witness.return_value=new.first
+        backend=b.TabOnlyBackend(port,new.peer,now=lambda:new.clock()/1_000_000_000)
+        self.assertEqual(backend.open(4,threading.Event()),Viewport(800,540))
+        self.assertFalse(backend.send(2,GuestInput(old_frame.frame_id,"tab"),4,threading.Event()))
+        port.write_tab_now.assert_not_called()
+
     def test_no_agent_or_unowned_or_stale_epoch_actions(self):
         f=Fixture()
         f.open()
