@@ -15,7 +15,9 @@ python3 -B -m unittest -q test_host_canary.py
 Run all fixture tests from the repository root. They use mocked adapters and synthetic pixels only:
 
 ```sh
-python3 -I -B -O -c 'import sys,unittest; root=sys.argv.pop(1); sys.path[:0]=[root,root+"/tools/guest-action-proof"]; unittest.main(module=None,argv=["unittest","test_host_canary","test_frame_gate","test_tab_backend","test_dusk_tab_ui"])' "$PWD"
+python3 -I -B -O -c 'import sys,unittest; root=sys.argv.pop(1); sys.path[:0]=[root,root+"/tools/guest-action-proof"]; unittest.main(module=None,argv=["unittest","test_host_canary","test_frame_gate","test_tab_backend","test_dusk_tab_ui","test_guest_scanout"])' "$PWD"
 ```
 
 The guest fixture refuses to connect to Wayland unless it receives the explicit test flag and a root-owned, nonce/boot/UID-bound guest marker in an installed disposable Dusk environment. The trusted test harness still needs to provision that marker, authenticate the private guest channel, connect the frame and Tab gates, and verify real host focus independently. Do not launch any fixture against a normal desktop.
+
+The scanout check recognizes only the synthetic fixture’s exact pixels at supported 1× geometry. It keeps numeric bounds and a state label, not frame bytes. This is not the channel-identity or approval check: the live harness must still authenticate that the captures belong to the same disposable guest, were taken before/after the one dispatch, and were freshly acknowledged. Missing, duplicate, shifted, or ambiguous fixture pixels fail closed.
