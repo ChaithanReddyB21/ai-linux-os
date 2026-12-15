@@ -74,19 +74,21 @@ jobs:
           work=$(mktemp -d "$RUNNER_TEMP/dusk.XXXXXXXX")
           cd "$work"
           source_sha=0207d9a3273c12cc0b65d556d71a8760c193c059
-          plan_sha=2c29ffdfe1aa7c65e4f5b524e8aaf1c3224afae2
           git init -q src
           cd src
           timeout 90 git -c credential.helper= fetch --no-tags --depth=1 \
-            https://github.com/ChaithanReddyB21/ai-linux-os.git "$source_sha" "$plan_sha" "$GITHUB_SHA"
+            https://github.com/ChaithanReddyB21/ai-linux-os.git "$source_sha" "$GITHUB_SHA"
           git checkout -q --detach "$source_sha"
           [[ "$(git rev-parse HEAD)" == "$source_sha" ]]
-          git show "$plan_sha:tools/cloud-bootc-plan/validate.py" > "$work/validate.py"
-          echo 'ca1f177bb58dd672ed6b5d17a08b1c1a7885abaab5d70299dd180357ed041201  ../validate.py' | sha256sum --check --status
+          git show "$GITHUB_SHA:tools/cloud-bootc-plan/validate.py" > "$work/validate.py"
+          echo '06919c7ec87d19bf89d7bd70b511343a824978685582f9bbcfc7cc065aa95ab3  ../validate.py' | sha256sum --check --status
           base=quay.io/fedora/fedora-kinoite@sha256:4938777cbcbb604f23466f214fe9c89cac9efddd2157debb25a3d6206109968c
           [[ $(tr -d '\r' < os/Containerfile | awk '$1=="FROM" {print $2}') == "$base" ]]
           tag=localhost/ai-linux-os:dev-55aec61e1b1405d7
           [[ $(python3 -I -B os/build.py check | awk '{print $NF}') == "$tag" ]]
+          gate=PLAN_TAG_PREFLIGHT
+          python3 -I -B -c 'import runpy,sys; sys.exit(0 if runpy.run_path(sys.argv[1]).get("TAG") == sys.argv[2] else 1)' "$work/validate.py" "$tag" 3>&-
+          echo 'PASS PLAN_TAG_PREFLIGHT' >&3
           echo 'PASS PINNED_DUSK_SOURCE' >&3
 
           gate=BOOT_CHECK_SOURCE
@@ -224,7 +226,7 @@ jobs:
           [[ "$DUSK_IMAGE" =~ ^[a-f0-9]{64}$ ]]
           iid="$DUSK_IMAGE"
           [[ -f "$work/validate.py" && ! -L "$work/validate.py" && -O "$work/validate.py" ]]
-          echo "ca1f177bb58dd672ed6b5d17a08b1c1a7885abaab5d70299dd180357ed041201  $work/validate.py" | sha256sum --check --status
+          echo "06919c7ec87d19bf89d7bd70b511343a824978685582f9bbcfc7cc065aa95ab3  $work/validate.py" | sha256sum --check --status
           test -x /usr/bin/podman
           pod=(sudo -n /usr/bin/podman)
           store=/var/lib/containers/storage
@@ -371,7 +373,7 @@ jobs:
           [[ "$DUSK_IMAGE" =~ ^[a-f0-9]{64}$ ]]
           iid="$DUSK_IMAGE"
           [[ -f "$work/validate.py" && ! -L "$work/validate.py" && -O "$work/validate.py" ]]
-          echo "ca1f177bb58dd672ed6b5d17a08b1c1a7885abaab5d70299dd180357ed041201  $work/validate.py" | sha256sum --check --status
+          echo "06919c7ec87d19bf89d7bd70b511343a824978685582f9bbcfc7cc065aa95ab3  $work/validate.py" | sha256sum --check --status
           gate=EXPORTED_FILE_SELECTION
           # Review exactly one pair of regular, independent, non-linked outputs.
           sudo -n python3 -I -B - "$work/out" "$(id -u)" >&3 <<'PY'
