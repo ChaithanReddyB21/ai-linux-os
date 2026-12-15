@@ -4,6 +4,7 @@ from pathlib import Path
 from threading import Event
 from types import ModuleType
 import hashlib
+import os
 import unittest
 
 from test_guest_scanout import composite
@@ -15,15 +16,19 @@ DONE=READY+f"DUSK-AGENT-UI:{NONCE}:TABBED\r\n".encode()
 clock_min=3_000_000_000
 
 
-@lru_cache(maxsize=6)
-def frame(state,x=220,noise=0):
-    data=bytearray(composite([(x,150,state)]))
+def patterned(body,noise=0):
+    data=bytearray(body)
     header=len(b"P6\n800 540\n255\n")
     for y in range(540):
         for z in range(26,87):
             p=header+3*(y*800+z)
             data[p:p+3]=bytes(((y+z+noise)%241,(y-z)%249,(3*y+z)%223))
     return bytes(data)
+
+
+@lru_cache(maxsize=6)
+def frame(state,x=220,noise=0):
+    return patterned(composite([(x,150,state)]),noise)
 
 
 def exact_ack(ticket):
@@ -159,60 +164,163 @@ class PureWitness(unittest.TestCase):
             if style=="foreign-ticket": t=type(t)(t.ack_id)
             with self.assertRaises(Refused): f.w.accept(t,a,frame(1),DONE,*f.caps)
 
-    def test_actual_pr_tab_backend_with_supervisor_mock_bridge(self):
+    def test_ui_committed_pixels_follow_delivery_not_ack(self):
         from aios.agent_desk import GuestInput, Viewport
+        from dusk_tab_ui import HEIGHT, TAB, UI, WIDTH, ints, wstring
         from tab_backend import TabOnlyBackend, _TAB
 
-        f=Contract()
-        cancel=Event()
-        writes=[]
-        class Port:
-            def read_witness(self,deadline,token):
-                assert not token.is_set()
-                if self.phase=="open":
-                    t=f.w.issue(f.peer)
-                    f.clock.bump()
-                    return f.w.accept(t,exact_ack(t),frame(0),READY,f.peer)
-                t=f.w.issue(*f.caps)
-                f.clock.bump()
-                if self.phase=="recapture":
-                    self.current=f.w.accept(t,exact_ack(t),frame(0),READY,*f.caps)
-                    return self.current
-                return f.w.accept(t,exact_ack(t),frame(1),DONE,*f.caps)
-            def quiescent(self,deadline,token):
-                return not token.is_set()
-            def write_tab_now(self):
-                # This executes inside the real backend's final write lock.
-                # The test verifies a one-shot claim and never invokes QMP.
-                k=f.w.claim(*f.caps,self.current.frame_id,4_000_000_000,cancel)
-                self.phase="post"
-                writes.append(k)
-                return len(_TAB)
-            def read_tab_ack(self,deadline,token):
-                f.clock.bump()
-                return f.w.confirm_ack({"id":"dusk-tab-once","return":{}},*f.caps,True)
-            def abort(self,deadline):
-                f.w.abort(f.peer)
-                return True
+        test=self
 
-        port=Port()
-        port.phase="open"
-        backend=TabOnlyBackend(port,f.peer,now=lambda:f.clock()/1_000_000_000)
-        self.assertEqual(backend.open(4,cancel),Viewport(800,540))
-        self.assertTrue(backend.fence(2,"human",5,4,cancel))
-        f.w.fence(*f.caps,True)
-        reviewed=f.w.issue(*f.caps)
-        f.clock.bump()
-        f.w.accept(reviewed,exact_ack(reviewed),frame(0),READY,*f.caps)
-        f.w.approve(*f.caps,f.owner)
-        port.phase="recapture"
-        ref=backend.observe(2,4,cancel)
-        f.clock.bump()
-        self.assertTrue(backend.send(2,GuestInput(ref,"tab"),4,cancel))
-        self.assertTrue(f.w.verified(f.peer))
-        self.assertFalse(backend.send(2,GuestInput(ref,"tab"),4,cancel))
-        self.assertEqual(writes,["tab"])
-        self.assertTrue(backend.close(4))
+        class Surface:
+            """Fake compositor: scan out only bytes attached and committed by UI."""
+            def __init__(self):
+                self.ui=UI(self,NONCE,self.report)
+                self.serial=b""
+                self.buffers={}
+                self.pool=None
+                self.attached=self.callback=self.visible=None
+                self.commits=0
+
+            def report(self,line,*,flush):
+                self.serial+=line.encode("ascii")+b"\n"
+
+            def send(self,obj,op,*values,data=b"",fd=None):
+                x=self.ui
+                if (obj,op)==(x.SHM,0):
+                    test.assertIsNotNone(fd)
+                    test.assertEqual(values,(x.POOL,2*WIDTH*HEIGHT*4))
+                    self.pool=os.pread(fd,values[1],0)
+                    test.assertEqual(len(self.pool),values[1])
+                elif (obj,op)==(x.POOL,0):
+                    buffer,offset,width,height,stride,format_id=values
+                    test.assertEqual((width,height,stride,format_id),(WIDTH,HEIGHT,WIDTH*4,1))
+                    self.buffers[buffer]=self.pool[offset:offset+stride*height]
+                elif (obj,op)==(x.SURFACE,1):
+                    self.attached=self.buffers[values[0]]
+                elif (obj,op)==(x.SURFACE,3):
+                    test.assertIsNone(self.callback)
+                    self.callback=values[0]
+                elif (obj,op)==(x.SURFACE,6) and self.attached is not None:
+                    test.assertIsNotNone(self.callback)
+                    test.assertEqual(len(self.attached),WIDTH*HEIGHT*4)
+                    self.visible,self.attached=self.attached,None
+                    self.commits+=1
+
+            def event(self,obj,op,*values):
+                self.ui.event(obj,op,ints(*values))
+
+            def displayed(self):
+                callback,self.callback=self.callback,None
+                test.assertIsNotNone(callback)
+                self.event(callback,0,self.commits)
+
+            def boot(self):
+                x=self.ui
+                x.begin()
+                for i,name in enumerate(x.IDS,37):
+                    x.event(x.REG,0,ints(i)+wstring(name)+ints(17))
+                self.event(x.SYNC,0,0)
+                self.event(x.SHM,0,1)
+                self.event(x.SEAT,0,3)
+                self.event(x.TOP,0,0,0,0)
+                self.event(x.XDG_SURFACE,0,19)
+                self.event(x.KEYBOARD,1,21,x.SURFACE,0)
+                self.event(x.KEYBOARD,4,22,0,0,0,0)
+                test.assertEqual(self.serial,b"")
+                self.displayed()
+
+            def deliver_tab(self):
+                before=self.serial
+                self.event(self.ui.KEYBOARD,3,23,1,TAB,1)
+                self.event(self.ui.KEYBOARD,3,24,2,TAB,0)
+                test.assertEqual(self.serial,before)
+                self.displayed()
+
+            def capture(self):
+                p6=bytearray(patterned(composite([])))
+                header=len(b"P6\n800 540\n255\n")
+                for row in range(HEIGHT):
+                    src=self.visible[row*WIDTH*4:(row+1)*WIDTH*4]
+                    rgb=bytearray(WIDTH*3)
+                    rgb[0::3],rgb[1::3],rgb[2::3]=src[2::4],src[1::4],src[0::4]
+                    dst=header+((150+row)*800+220)*3
+                    p6[dst:dst+len(rgb)]=rgb
+                return bytes(p6)
+
+        for deliver in (True,False):
+            with self.subTest(deliver=deliver):
+                f=Contract()
+                cancel=Event()
+                writes,acks,post=[],[],[]
+                surface=Surface()
+                surface.boot()
+                self.assertEqual(surface.serial,READY.replace(b"\r\n",b"\n"))
+                initial=surface.capture()
+
+                class Port:
+                    phase="open"
+
+                    def read_witness(self,deadline,token):
+                        test.assertFalse(token.is_set())
+                        caps=(f.peer,) if self.phase=="open" else f.caps
+                        t=f.w.issue(*caps)
+                        f.clock.bump()
+                        pixels=surface.capture()
+                        if self.phase=="post":
+                            post.append(hashlib.sha256(pixels).digest())
+                        witness=f.w.accept(t,exact_ack(t),pixels,surface.serial,*caps)
+                        if self.phase=="recapture":
+                            self.current=witness
+                        return witness
+
+                    def quiescent(self,deadline,token):
+                        return not token.is_set()
+
+                    def write_tab_now(self):
+                        self.phase="post"
+                        writes.append(f.w.claim(*f.caps,self.current.frame_id,4_000_000_000,cancel))
+                        if deliver:
+                            surface.deliver_tab()
+                        return len(_TAB)
+
+                    def read_tab_ack(self,deadline,token):
+                        f.clock.bump()
+                        ack={"id":"dusk-tab-once","return":{}}
+                        result=f.w.confirm_ack(ack,*f.caps,True)
+                        acks.append((result.request_id,result.accepted,result.peer is f.peer))
+                        return result
+
+                    def abort(self,deadline):
+                        f.w.abort(f.peer)
+                        return True
+
+                port=Port()
+                backend=TabOnlyBackend(port,f.peer,now=lambda:f.clock()/1_000_000_000)
+                try:
+                    self.assertEqual(backend.open(4,cancel),Viewport(800,540))
+                    self.assertTrue(backend.fence(2,"human",5,4,cancel))
+                    f.w.fence(*f.caps,True)
+                    reviewed=f.w.issue(*f.caps)
+                    f.clock.bump()
+                    f.w.accept(reviewed,exact_ack(reviewed),surface.capture(),surface.serial,*f.caps)
+                    f.w.approve(*f.caps,f.owner)
+                    port.phase="recapture"
+                    ref=backend.observe(2,4,cancel)
+                    f.clock.bump()
+                    self.assertIs(backend.send(2,GuestInput(ref,"tab"),4,cancel),deliver)
+                    self.assertEqual(writes,["tab"])
+                    self.assertEqual(acks,[("dusk-tab-once",True,True)])
+                    self.assertEqual(post,[hashlib.sha256(surface.capture()).digest()])
+                    self.assertEqual(surface.commits,2 if deliver else 1)
+                    self.assertEqual(surface.serial,(DONE if deliver else READY).replace(b"\r\n",b"\n"))
+                    if deliver:
+                        self.assertNotEqual(initial,surface.capture())
+                        self.assertTrue(f.w.verified(f.peer))
+                    else:
+                        self.assertEqual(initial,surface.capture())
+                        with self.assertRaises(Refused): f.w.verified(f.peer)
+                finally:
+                    self.assertTrue(backend.close(4))
 
     def test_witness_cannot_outlive_action_deadline(self):
         f=Contract()
