@@ -35,10 +35,12 @@ WALLPAPER = "desktop/plasma/Dusk.png"
 WALLPAPER_SHA256 = "67c79b6d472f92334e5b2b096d249868726c2b6cc3ae09e3a23bc409ffdb49d9"
 DESK_ENTRY = "desktop/plasma/ai-linux-os-agent-desk.desktop"
 APP_ICON = "/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg"
+USER_UNITS = ("dusk-routine.service", "dusk-routine.timer")
 EXTRAS = {
     DESK_ENTRY: "usr/share/applications/ai-linux-os-agent-desk.desktop",
     "desktop/plasma/layout.js": "usr/share/ai-linux-os/dusk/layout.js",
     WALLPAPER: "usr/share/ai-linux-os/dusk/Dusk.png",
+    **{f"desktop/systemd/{name}": f"usr/lib/systemd/user/{name}" for name in USER_UNITS},
 }
 DISKS = ("qcow2",)
 ISO_DISABLED = (
@@ -115,7 +117,7 @@ def stage(directory: Path, files: dict[str, bytes]) -> None:
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_bytes(data)
         path.chmod(0o755 if relative == "ai-linux-os" else 0o644)
-    for name in ("payload", "payload/aios", "payload/ui", "desktop", "desktop/plasma"):
+    for name in ("payload", "payload/aios", "payload/ui", "desktop", "desktop/plasma", "desktop/systemd"):
         (directory / name).chmod(0o755)
 
 
@@ -130,7 +132,20 @@ def smoke(context: Path) -> None:
     state = json.loads(run("--state-dir", str(context / "test-state"), "status"))
     if not {"version", "agent", "usage", "routines"} <= state.keys():
         raise ValueError("unexpected status response")
-    print("Staged entry point: --help and status passed; temporary state only.")
+    if os.name == "posix":
+        # Check the actual staged CLI's read-only idle path and missing-state no-op.
+        scratch = context / "quiet-missing-state"
+        if run("--state-dir", str(scratch), "run-due", "--quiet") != "" or scratch.exists():
+            raise ValueError("quiet routine tick created missing state")
+        state = context / "test-state"
+        routines = state / "routines.sqlite3"
+        before = routines.read_bytes()
+        if (run("--state-dir", str(state), "run-due", "--quiet") != ""
+                or routines.read_bytes() != before):
+            raise ValueError("quiet idle changed the staged routine database")
+        print("Staged entry point: --help, status and quiet idle passed; temporary state only.")
+    else:
+        print("Staged entry point: --help and status passed; quiet timer is Linux-only.")
 
 
 def require_disk(target: str) -> None:

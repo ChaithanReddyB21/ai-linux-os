@@ -13,6 +13,9 @@ COPY payload/ui/mark.svg /usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg
 COPY desktop/plasma/ai-linux-os-agent-desk.desktop /usr/share/applications/ai-linux-os-agent-desk.desktop
 COPY desktop/plasma/layout.js /usr/share/ai-linux-os/dusk/layout.js
 COPY desktop/plasma/Dusk.png /usr/share/ai-linux-os/dusk/Dusk.png
+# Install inert user units only. Do not enable them or install presets.
+COPY desktop/systemd/dusk-routine.service /usr/lib/systemd/user/dusk-routine.service
+COPY desktop/systemd/dusk-routine.timer /usr/lib/systemd/user/dusk-routine.timer
 RUN chmod 0755 /usr/bin/ai-linux-os /usr/share/ai-linux-os /usr/share/ai-linux-os/dusk && \
     cd /usr/lib/ai-linux-os && \
     /usr/bin/python3 -B -Es -c "import sqlite3, sys, zoneinfo; assert sys.version_info >= (3, 12); zoneinfo.ZoneInfo('Asia/Kolkata')" && \

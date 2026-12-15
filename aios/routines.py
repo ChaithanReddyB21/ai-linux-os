@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from datetime import UTC, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Iterable, Iterator
@@ -144,17 +144,22 @@ def _entry(row: sqlite3.Row) -> dict:
 class RoutineStore:
     """A file-backed store. Operations use independent, short-lived connections."""
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, create: bool = True):
+        """Use create=False for an existing database without initializing its schema."""
         if not str(path).strip() or str(path) == ":memory:":
             raise ValueError("Routines need a persistent database filename")
         self.path = Path(path).expanduser().absolute()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._db() as db:
-            db.executescript(_SCHEMA)
+        # mode=rw also closes the missing-file check/open race: never recreate it.
+        self._existing_uri = None if create else self.path.as_uri() + "?mode=rw"
+        if create:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self._db() as db:
+                db.executescript(_SCHEMA)
 
     @contextmanager
     def _db(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db = sqlite3.connect(self._existing_uri or self.path, uri=self._existing_uri is not None,
+                             timeout=10, isolation_level=None)
         try:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
@@ -238,6 +243,14 @@ class RoutineStore:
         if claim.rowcount == 1 and status == "posted":
             return self._insert(db, item["title"], instant, item["id"], due)
         return None
+
+    def has_due(self, *, now: datetime | None = None) -> bool:
+        """Cheap read-only probe; tick still owns the authoritative transaction."""
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
+            return db.execute(
+                "SELECT 1 FROM routine_schedule WHERE paused = 0 AND next_at <= ? LIMIT 1",
+                (_stamp(_utc(now)),),
+            ).fetchone() is not None
 
     def tick(self, *, now: datetime | None = None) -> list[dict]:
         """Claim due windows and post entries in the same transaction, at most once."""

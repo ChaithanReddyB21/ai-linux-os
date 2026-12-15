@@ -39,7 +39,10 @@ class LayerTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         recipe = (root / "os/Containerfile").read_text().splitlines()
         manifest = json.load(layer.extractfile("usr/lib/ai-linux-os/BUILD-INFO.json"))
+        units = {f"desktop/systemd/dusk-routine.{suffix}":
+                 f"usr/lib/systemd/user/dusk-routine.{suffix}" for suffix in ("service", "timer")}
         expected = {
+            **units,
             "desktop/plasma/ai-linux-os-agent-desk.desktop": "usr/share/applications/ai-linux-os-agent-desk.desktop",
             "desktop/plasma/layout.js": "usr/share/ai-linux-os/dusk/layout.js",
             "desktop/plasma/Dusk.png": "usr/share/ai-linux-os/dusk/Dusk.png",
@@ -60,11 +63,13 @@ class LayerTest(unittest.TestCase):
             else:
                 self.assertEqual(data, (root / src).read_text(encoding="utf-8-sig").encode())
         share_files = {m.name for m in layer if m.isfile() and m.name.startswith("usr/share/")}
-        self.assertSetEqual(share_files, set(expected.values()) | {
+        self.assertSetEqual(share_files, {p for p in expected.values() if p.startswith("usr/share/")} | {
             "usr/share/applications/ai-linux-os.desktop",
             "usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg",
         })
         self.assertTrue(all(m.name.startswith("usr/") for m in layer))
+        self.assertSetEqual({m.name for m in layer if m.name.startswith("usr/lib/systemd/")},
+                            set(units.values()))  # no presets, enablement links, or system units
         icon = "/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg"
         self.assertIn(f"COPY payload/ui/mark.svg {icon}", recipe)
         self.assertEqual(layer.extractfile(icon[1:]).read(),
