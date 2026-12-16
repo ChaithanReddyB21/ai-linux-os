@@ -165,7 +165,7 @@ class PureWitness(unittest.TestCase):
             with self.assertRaises(Refused): f.w.accept(t,a,frame(1),DONE,*f.caps)
 
     def test_ui_committed_pixels_follow_delivery_not_ack(self):
-        from aios.agent_desk import GuestInput, Viewport
+        from aios.agent_desk import Viewport
         from dusk_tab_ui import HEIGHT, TAB, UI, WIDTH, ints, wstring
         from tab_backend import TabOnlyBackend, _TAB
 
@@ -305,9 +305,9 @@ class PureWitness(unittest.TestCase):
                     f.w.accept(reviewed,exact_ack(reviewed),surface.capture(),surface.serial,*f.caps)
                     f.w.approve(*f.caps,f.owner)
                     port.phase="recapture"
-                    ref=backend.observe(2,4,cancel)
+                    permit=backend.observe(2,4,cancel)
                     f.clock.bump()
-                    self.assertIs(backend.send(2,GuestInput(ref,"tab"),4,cancel),deliver)
+                    self.assertIs(backend.send(2,permit,4,cancel),deliver)
                     self.assertEqual(writes,["tab"])
                     self.assertEqual(acks,[("dusk-tab-once",True,True)])
                     self.assertEqual(post,[hashlib.sha256(surface.capture()).digest()])

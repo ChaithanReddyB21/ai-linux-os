@@ -18,6 +18,7 @@ class Fixture:
         self.cancel=threading.Event()
         self.t=100.0
         self.inflight=[]
+        self.permit=None
         self.port=Mock()
         self.port.write_tab_now.return_value=len(b._TAB)
         self.port.quiescent.return_value=True
@@ -42,15 +43,18 @@ class Fixture:
         self.open()
         check_fixture(self.backend.fence(2,"human",105,104,self.cancel))
         self.frame(2)
-        check_fixture(self.backend.observe(2,104,self.cancel)==2)
+        self.permit=self.backend.observe(2,104,self.cancel)
+        check_fixture(self.permit==GuestInput(2,"tab"))
 
     def ack(self):
         self.t+=0.05
         self.frame(3,"TABBED")
         return b.TabAck(self.peer,"dusk-tab-once",True)
 
-    def send(self,seq=2,epoch=2,event=None):
-        return self.backend.send(epoch,event or GuestInput(seq,"tab"),104,self.cancel)
+    def send(self,seq=None,epoch=2,event=None):
+        if event is None:
+            event=self.permit if seq is None else GuestInput(seq,"tab")
+        return self.backend.send(epoch,event,104,self.cancel)
 
 
 class TestPrivateTab(TestCase):
@@ -127,11 +131,68 @@ class TestPrivateTab(TestCase):
         self.assertFalse(backend.send(2,GuestInput(old_frame.frame_id,"tab"),4,threading.Event()))
         port.write_tab_now.assert_not_called()
 
+    def test_equal_epoch_and_frame_do_not_retarget_a_queued_action(self):
+        old=Fixture()
+        old.start()
+        queued=old.permit
+        self.assertTrue(old.backend.close(104))
+        new=Fixture()
+        new.start()
+        new.port.read_tab_ack.side_effect=lambda *_:new.ack()
+        self.assertIsNot(new.peer,old.peer)
+        self.assertEqual(queued,new.permit)
+        self.assertIsNot(queued,new.permit)
+        for event in (queued,GuestInput(new.permit.frame_id,"tab")):
+            self.assertFalse(new.send(event=event))
+        old.port.write_tab_now.assert_not_called()
+        new.port.write_tab_now.assert_not_called()
+        new.port.read_tab_ack.assert_not_called()
+        self.assertTrue(new.send(event=new.permit))
+        self.assertFalse(new.send(event=new.permit))
+        new.port.write_tab_now.assert_called_once()
+
+    def test_broker_retains_original_permit_and_rejects_replaced_lease(self):
+        from aios.agent_desk import AgentDesk,DeskError
+        from time import monotonic
+
+        def arm():
+            port=Mock()
+            peer=object()
+            frames=iter(((1,"READY"),(2,"READY"),(3,"TABBED")))
+            def read(*_):
+                seq,state=next(frames)
+                return b.FrameWitness(peer,seq,monotonic(),1024,768,state)
+            port.read_witness.side_effect=read
+            port.quiescent.return_value=port.abort.return_value=True
+            port.write_tab_now.return_value=len(b._TAB)
+            port.read_tab_ack.return_value=b.TabAck(peer,"dusk-tab-once",True)
+            backend=b.TabOnlyBackend(port,peer)
+            desk=AgentDesk(backend)
+            self.addCleanup(desk.stop)
+            desk.start()
+            lease=desk.takeover()
+            event=backend.observe(lease.epoch,monotonic()+2,threading.Event())
+            self.assertEqual(event,GuestInput(2,"tab"))
+            return desk,port,lease,event
+
+        old,old_port,old_lease,queued=arm()
+        self.assertEqual(old.stop()["state"],"stopped")
+        new,port,lease,permit=arm()
+        self.assertEqual(old_lease.epoch,lease.epoch)
+        self.assertEqual(queued,permit)
+        with self.assertRaises(DeskError):
+            new.send(old_lease,queued)
+        old_port.write_tab_now.assert_not_called()
+        port.write_tab_now.assert_not_called()
+        new.send(lease,permit)
+        port.write_tab_now.assert_called_once()
+        self.assertEqual(new.stop()["state"],"stopped")
+
     def test_no_agent_or_unowned_or_stale_epoch_actions(self):
         f=Fixture()
         f.open()
         self.assertFalse(f.backend.observe(1,104,f.cancel))
-        self.assertFalse(f.send())
+        self.assertFalse(f.send(2))
         self.assertFalse(f.backend.fence(2,"agent",105,104,f.cancel))
         self.assertFalse(f.backend.fence(3,"human",105,104,f.cancel))
         f.port.write_tab_now.assert_not_called()
@@ -145,7 +206,7 @@ class TestPrivateTab(TestCase):
         self.assertTrue(f.backend.fence(4,"human",105,104,f.cancel))
         self.assertFalse(f.send(2,epoch=4))
         f.frame(3)
-        self.assertEqual(f.backend.observe(4,104,f.cancel),3)
+        self.assertEqual(f.backend.observe(4,104,f.cancel),GuestInput(3,"tab"))
         self.assertFalse(f.send(2,epoch=4))
         self.assertFalse(f.backend.fence(4,"human",105,104,f.cancel))
         f.port.quiescent.return_value=1

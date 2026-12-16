@@ -104,7 +104,7 @@ class TabOnlyBackend:
         self._owner="none"
         self._epoch=0
         self._expiry=0.0
-        self._frame=None
+        self._frame=self._permit=None
         self._viewport=None
         self._high=0
         self._spent=False
@@ -123,7 +123,7 @@ class TabOnlyBackend:
         self._state=state
         self._owner="none"
         self._expiry=0.0
-        self._frame=None
+        self._frame=self._permit=None
 
     def _valid(self, frame, deadline, token):
         now=self._now()
@@ -189,8 +189,12 @@ class TabOnlyBackend:
             self._state="controlled" if owner=="human" else "ready"
             return True
 
-    def observe(self, epoch, deadline, cancelled):
-        """Trusted local controller only: refresh before a single approved Tab."""
+    def observe(self, epoch, deadline, cancelled) -> GuestInput | None:
+        """Return the exact local event to forward with the original human lease.
+
+        This is a single-use identity, not a serializable frame number. The
+        trusted port must still require separate approval before discharge.
+        """
         with self._gate:
             if (self._state!="controlled" or self._owner!="human" or type(epoch) is not int
                 or epoch!=self._epoch
@@ -200,7 +204,7 @@ class TabOnlyBackend:
             nonce=self._generation
             token=Cancel(cancelled,nonce)
             cap=min(deadline,self._expiry)
-            self._frame=None
+            self._frame=self._permit=None
         try:
             current=self._p.read_witness(cap,token)
         except Exception:
@@ -215,8 +219,9 @@ class TabOnlyBackend:
                 return None
             self._frame=current
             self._high=current.frame_id
-            # No pixels until a separately reviewed owner-only display path.
-            return current.frame_id
+            # Frame numbers and epochs can repeat across replacement guests.
+            self._permit=GuestInput(current.frame_id,"tab")
+            return self._permit
 
     def send(self, epoch, event, deadline, cancelled):
         with self._gate:
@@ -224,7 +229,8 @@ class TabOnlyBackend:
             previous=self._frame
             if (self._state!="controlled" or self._owner!="human" or type(epoch) is not int
                 or epoch!=self._epoch or self._spent or self._in_flight
-                or type(event) is not GuestInput or type(event.kind) is not str
+                or event is not self._permit or type(event) is not GuestInput
+                or type(event.kind) is not str
                 or event.kind!="tab" or event.x is not None or event.y is not None
                 or type(event.frame_id) is not int or previous is None
                 or event.frame_id!=previous.frame_id or not 0<=now-previous.captured_at<=_MAX_AGE
@@ -234,7 +240,7 @@ class TabOnlyBackend:
             token=Cancel(cancelled,nonce)
             cap=min(deadline,self._expiry)
             self._spent=self._in_flight=True
-            self._frame=None
+            self._frame=self._permit=None
             # Last authorization immediately before the one nonblocking write.
             # An action already committed before revoke cannot be undone.
             sent_at=self._now()
