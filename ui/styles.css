@@ -404,7 +404,8 @@ dialog .actions {justify-content:flex-end}
 }
 
 @supports (backdrop-filter:blur(1px)) {
-  @media (prefers-reduced-transparency:no-preference) and (forced-colors:none) {
+  @media (min-width:900px) and (min-height:540px)
+      and (prefers-reduced-transparency:no-preference) and (forced-colors:none) {
     [data-route=compact] body {
       --glass-fill:light-dark(#fffaf2e3,#1d192ed4);
       --glass-edge:light-dark(#9482a1,#897c9d);
@@ -442,3 +443,7 @@ dialog .actions {justify-content:flex-end}
   .compact-tasks .quick-add input:focus-visible {outline-color:Highlight}
   .compact-tasks button.primary {color:ButtonText}
 }
+
+/* Keep focus rings off the nearby glass seams. */
+[data-route=compact] header :is(#refresh,.compact-expand):focus-visible,
+[data-route=compact] .compact-details .row-link:focus-visible {outline-offset:1px}
