@@ -707,8 +707,12 @@ def start(work, accel, nonce, phase, prior):
             deadline = before + (300 if accel == "kvm" else 720)
             while p.poll() is None:
                 if time.monotonic() >= deadline:
-                    need(serial.stat().st_size < 65536, "excessive serial volume")
-                    expired_boot(work, serial.read_text(encoding="ascii", errors="replace"),
+                    # QEMU is still writing. Bound the snapshot itself and preserve
+                    # line endings: universal newline translation repairs torn markers.
+                    with serial.open("rb") as source:
+                        snapshot = source.read(65536)
+                    need(len(snapshot) < 65536, "excessive serial volume")
+                    expired_boot(work, snapshot.decode("ascii", errors="replace"),
                                  nonce, phase, prior)
                 need(serial.stat().st_size < 65536, "unexpected serial volume")
                 try:

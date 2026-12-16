@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 import boot
+import routine_pair as pair
 
 NONCE = "b" * 32
 
@@ -29,6 +30,45 @@ class Timeout(unittest.TestCase):
         with self.assertRaises(boot.Failure) as got:
             boot.expired_boot(self.root, serial, NONCE, 1, "")
         self.assertEqual(str(got.exception), "no verified START: " + reason)
+
+    def test_timeout_preserves_early_witness_framing(self):
+        # Exercise the actual timeout reader and routine adapter. No disk or VM.
+        unit, python = (s.encode("ascii") for s in pair.early_lines(NONCE))
+        generic = "FIRST_DEADLINE_RESUMED_SERIAL_DATA"
+        native = "FIRST_DEADLINE_EARLY_UNIT_EXEC"
+        entered = "FIRST_DEADLINE_EARLY_PYTHON_ENTRY"
+        cases = (
+            (unit + b"\n", native),
+            (unit + b"\r\n" + python + b"\r\n", entered),
+            (unit + b"\r", generic),
+            (unit + b"\r\r\n", generic),
+            (unit + b"\r" + python + b"\n", generic),
+            (unit + b"\n" + python + b"\r", generic),
+            (unit + b"\n" + python + b"\r\r\n", generic),
+            (unit + b"\n" + python + b"\xff\n", generic),
+            ((unit + b"\n").ljust(65535, b"\n"), native),
+            ((unit + b"\n").ljust(65536, b"\n"), "FIRST_BOOT"),
+        )
+        for i, (payload, stage) in enumerate(cases):
+            with self.subTest(case=i):
+                module, guest, _ = pair.prepare()
+                module.verify = lambda _: module.start(self.root, "tcg", NONCE, 1, "")
+                module.time = mock.Mock()
+                module.time.monotonic.side_effect = (0, 721)
+
+                def fake_vm(args, *, cwd, stdin, stdout, stderr):
+                    stdout.write(b'{"QMP":{}}\n{"event":"RESUME"}\n')
+                    stdout.flush()
+                    (cwd / "serial").write_bytes(payload)
+                    proc = mock.Mock()
+                    proc.poll.return_value = None
+                    return proc
+
+                progress = {}
+                with mock.patch.object(module.subprocess, "Popen", fake_vm), \
+                     self.assertRaises(module.Failure):
+                    pair.run_pair(module, guest, None, progress)
+                self.assertEqual(pair.public_failure(progress), "BLOCKED ROUTINE_" + stage)
 
     def test_no_data_after_resume_vs_not_started(self):
         self.check("NO_RESUME")
