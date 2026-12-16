@@ -16,8 +16,13 @@
     }
     const unit = typeof gridUnit === "number" && gridUnit > 0 ? gridUnit : 18;
     const compact = size.width < 1120;
-    const barHeight = 2 * Math.ceil(Math.max(30, 1.7 * unit) / 2);
-    const dockHeight = 2 * Math.ceil(Math.max(44, 2.7 * unit) / 2);
+    // Slim chrome at standard scale. Honour larger system fonts, and give
+    // small displays a shorter dock rather than shrinking labels to fit.
+    const tight = compact || size.height < 660 || size.width < 55 * unit;
+    const barHeight = 2 * Math.ceil(Math.max(14, unit - 4));
+    const dockHeight = 2 * Math.ceil(Math.max(22, (tight ? 1.275 : 1.55) * unit));
+    const date = tight ? "ddd d MMM  |" : "dddd, MMM d  |";
+    const spacing = tight ? 1 : 3; // Plasma task manager: Normal / Large
     const types = {
         launcher: "org.kde.plasma.kickoff", gap: "org.kde.plasma.panelspacer",
         clock: "org.kde.plasma.digitalclock", tray: "org.kde.plasma.systemtray",
@@ -43,7 +48,11 @@
         return true;
     }
     pin("org.kde.konsole.desktop");
-    if (!pin("ai-linux-os-agent-desk.desktop")) pin("ai-linux-os.desktop");
+    const hasDusk = pin("ai-linux-os-agent-desk.desktop") || pin("ai-linux-os.desktop");
+    // The standalone console script also works outside a Dusk image. Leave
+    // the distro icon untouched when neither installed launcher is present.
+    const kickoff = {menuLabel: "Dusk", applicationsDisplay: 0};
+    if (hasDusk) kickoff.icon = "ai-linux-os";
     if (!compact) {
         pin("org.kde.kate.desktop");
         pin("org.kde.discover.desktop");
@@ -51,8 +60,9 @@
     pin("systemsettings.desktop");
     const plan = {
         mode: mode, screen: screen, width: size.width, height: size.height,
-        top: {height: barHeight, items: ["Launcher", "Flexible", "Clock", "Flexible", "Tray"]},
-        bottom: {height: dockHeight, pins: pins}, blockers: blockers
+        top: {height: barHeight, launcher: kickoff, date: date,
+              items: ["Launcher", "Flexible", "Clock", "Flexible", "Tray"]},
+        bottom: {height: dockHeight, iconSpacing: spacing, pins: pins}, blockers: blockers
     };
     print(JSON.stringify(plan));
     if (mode === "preview") return;
@@ -70,7 +80,9 @@
         panel.offset = 0;
         panel.lengthMode = floating ? "fit" : "fill";
         panel.floating = floating;
-        panel.opacity = "translucent";
+        // The top follows the desktop/window contrast; the dock keeps
+        // its translucent surface when a window meets the screen edge.
+        panel.opacity = floating ? "translucent" : "adaptive";
         panel.hiding = "none";
         return panel;
     }
@@ -84,19 +96,22 @@
     }
     try {
         const bar = addPanel("top", barHeight, false);
-        add(bar, types.launcher);
+        add(bar, types.launcher, "General", kickoff);
         // Plasma's two expanding spacers compensate for the different widths
         // of the launcher and system tray as the tray contents change.
         add(bar, types.gap, "General", {expanding: true});
         add(bar, types.clock, "Appearance", {
             showDate: true, dateDisplayFormat: 1, dateFormat: "custom",
-            customDateFormat: compact ? "ddd d MMM" : "dddd, MMM d",
+            customDateFormat: date,
             showSeconds: 0, showLocalTimezone: false
         });
         add(bar, types.gap, "General", {expanding: true});
         add(bar, types.tray);
         const dock = addPanel("bottom", dockHeight, true);
-        add(dock, types.tasks, "General", {launchers: pins});
+        add(dock, types.tasks, "General", {
+            launchers: pins, iconSpacing: spacing,
+            maxStripes: 1, groupingStrategy: 1, showToolTips: true
+        });
         print("Dusk created top panel " + bar.id + " and dock " + dock.id + ".");
     } catch (error) {
         // Best effort: only undo objects made during this invocation.

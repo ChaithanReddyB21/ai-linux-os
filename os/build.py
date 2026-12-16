@@ -40,6 +40,8 @@ EXTRAS = {
     DESK_ENTRY: "usr/share/applications/ai-linux-os-agent-desk.desktop",
     "desktop/plasma/layout.js": "usr/share/ai-linux-os/dusk/layout.js",
     WALLPAPER: "usr/share/ai-linux-os/dusk/Dusk.png",
+    **{f"desktop/plasma/dusk-night/{name}": f"usr/share/plasma/desktoptheme/dusk-night/{name}"
+       for name in ("metadata.json", "plasmarc", "colors")},
     **{f"desktop/systemd/{name}": f"usr/lib/systemd/user/{name}" for name in USER_UNITS},
 }
 DISKS = ("qcow2",)
@@ -117,7 +119,8 @@ def stage(directory: Path, files: dict[str, bytes]) -> None:
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_bytes(data)
         path.chmod(0o755 if relative == "ai-linux-os" else 0o644)
-    for name in ("payload", "payload/aios", "payload/ui", "desktop", "desktop/plasma", "desktop/systemd"):
+    for name in ("payload", "payload/aios", "payload/ui", "desktop", "desktop/plasma",
+                 "desktop/plasma/dusk-night", "desktop/systemd"):
         (directory / name).chmod(0o755)
 
 

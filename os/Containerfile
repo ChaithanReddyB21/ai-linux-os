@@ -13,6 +13,9 @@ COPY payload/ui/mark.svg /usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg
 COPY desktop/plasma/ai-linux-os-agent-desk.desktop /usr/share/applications/ai-linux-os-agent-desk.desktop
 COPY desktop/plasma/layout.js /usr/share/ai-linux-os/dusk/layout.js
 COPY desktop/plasma/Dusk.png /usr/share/ai-linux-os/dusk/Dusk.png
+COPY desktop/plasma/dusk-night/metadata.json /usr/share/plasma/desktoptheme/dusk-night/metadata.json
+COPY desktop/plasma/dusk-night/plasmarc /usr/share/plasma/desktoptheme/dusk-night/plasmarc
+COPY desktop/plasma/dusk-night/colors /usr/share/plasma/desktoptheme/dusk-night/colors
 # Install inert user units only. Do not enable them or install presets.
 COPY desktop/systemd/dusk-routine.service /usr/lib/systemd/user/dusk-routine.service
 COPY desktop/systemd/dusk-routine.timer /usr/lib/systemd/user/dusk-routine.timer

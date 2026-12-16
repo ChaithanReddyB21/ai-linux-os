@@ -5,17 +5,27 @@ mode prints a plan and makes **no panel changes**. Nothing installs it at login.
 It does not change wallpaper, theme, keyboard shortcuts, or the user's existing
 panel configuration. Plasma panels apply across activities.
 
-- **Top:** a full-width slim panel with Kickoff, a clock flanked by two
+- **Top:** a full-width slim panel with a branded Dusk launcher, a clock flanked by two
   expanding spacers, and the system tray. Plasma's spacers compensate for
   unequal edge contents; no hard-coded left offset. The clock uses local time
-  with the date beside it and no seconds. Tight screens get shorter dates.
+  with the date beside it and no seconds. Tight screens get a shorter date and more room for the tray.
 - **Bottom:** an always-visible, centered, content-sized floating icon task
-  manager. Preferred files and browser launchers remain available without AI.
+  manager. It uses one row, groups windows by app, and gives icons more room on wide screens. Preferred files and browser launchers remain available without AI.
   Additional pins depend on installed applications; the Agent Desk shortcut
   falls back to Workbench and is omitted if neither is installed.
 - **Appearance:** heights scale with Plasma's grid unit. Panel translucency is
   a request to the selected theme, not a forced blur. No wallpaper, additional
   processes, animations, polling, or web assets are introduced by the layout.
+
+## Try the Dusk Night shell style
+
+On a build that includes Dusk Night, open **System Settings → Plasma Style**
+and choose **Dusk Night**. This is a native Plasma style, not a Global Theme:
+the indigo surfaces and lilac selection colors do not reset your panels,
+wallpaper, shortcuts, or application theme. It uses Plasma's built-in
+artwork as a fallback and requests no background blur. Switch to the
+previous Plasma Style to undo. Before using it as a default, verify the
+actual tray, launcher, clock and dock contrast over the wallpaper in a VM.
 
 ## Pair Windward with graphite panels (optional)
 
