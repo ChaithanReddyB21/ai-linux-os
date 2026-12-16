@@ -275,7 +275,8 @@ dialog .actions {justify-content:flex-end}
   --soft:light-dark(#f0ebff,#302c43);
   min-height:100dvh;background:radial-gradient(ellipse at 100% 0%,light-dark(#efeafa,#282337),transparent 65%),var(--canvas);
 }
-[data-route=compact] .shell {display:block;max-width:60rem;margin:auto}
+/* Contain the header's top margin inside the viewport-height compact shell. */
+[data-route=compact] .shell {display:flow-root;max-width:60rem;margin:auto}
 [data-route=compact] aside,[data-route=compact] .theme {display:none}
 [data-route=compact] header {padding:.62rem clamp(1rem,3.5vw,2rem);gap:.5rem 1rem}
 [data-route=compact] .compact-brand {font-size:1.04rem;letter-spacing:-.025em}
@@ -336,8 +337,8 @@ dialog .actions {justify-content:flex-end}
   #view .compact-reminder>svg:last-child {display:none}
 }
 
-/* Compact Workbench glass. It refracts only the page's static backdrop.
-   The same layout defaults to opaque surfaces; no filter or animation is required. */
+/* Compact Workbench glass uses flat gradients, borders and highlights only.
+   Static translucent fills are for a known no-preference, not reduced transparency. */
 [data-route=compact] body {
   --canvas:light-dark(#f0edf7,#151321);
   --surface:light-dark(#fffdfa,#272438);
@@ -403,28 +404,25 @@ dialog .actions {justify-content:flex-end}
   .compact-tasks,.compact-details {padding:.6rem .72rem}
 }
 
-@supports (backdrop-filter:blur(1px)) {
-  @media (min-width:900px) and (min-height:540px)
-      and (prefers-reduced-transparency:no-preference) and (forced-colors:none) {
-    [data-route=compact] body {
-      --glass-fill:light-dark(#fffaf2e3,#1d192ed4);
-      --glass-edge:light-dark(#9482a1,#897c9d);
-      --glass-shine:light-dark(#ffffffe0,#f8ebff46);
-      background:
-        radial-gradient(ellipse at 97% 0%,light-dark(#f2cfcf,#7b4455),transparent 44%),
-        radial-gradient(ellipse at 76% 26%,light-dark(#e4d7fa,#605496),transparent 58%),
-        radial-gradient(ellipse at 0% 104%,light-dark(#c9d9e9,#345972),transparent 53%),
-        radial-gradient(ellipse 120% 98% at 112% 128%, transparent 91%, light-dark(#f7f0fbd4,#a8a0eb62) 92%, transparent 94%),
-        var(--canvas);
-    }
-    [data-route=compact] header,
-    .compact-tasks,
-    .compact-details {
-      background:
-        linear-gradient(150deg,light-dark(#ffffff8c,#edddff1e),transparent 56%) no-repeat,
-        var(--glass-fill);
-      backdrop-filter:blur(14px);
-    }
+@media (min-width:900px) and (min-height:540px)
+    and (prefers-reduced-transparency:no-preference) and (forced-colors:none) {
+  [data-route=compact] body {
+    --glass-fill:light-dark(#fffaf2e3,#1d192ed4);
+    --glass-edge:light-dark(#9482a1,#897c9d);
+    --glass-shine:light-dark(#ffffffe0,#f8ebff46);
+    background:
+      radial-gradient(ellipse at 97% 0%,light-dark(#f2cfcf,#7b4455),transparent 44%),
+      radial-gradient(ellipse at 76% 26%,light-dark(#e4d7fa,#605496),transparent 58%),
+      radial-gradient(ellipse at 0% 104%,light-dark(#c9d9e9,#345972),transparent 53%),
+      radial-gradient(ellipse 120% 98% at 112% 128%, transparent 91%, light-dark(#f7f0fbd4,#a8a0eb62) 92%, transparent 94%),
+      var(--canvas);
+  }
+  [data-route=compact] header,
+  .compact-tasks,
+  .compact-details {
+    background:
+      linear-gradient(150deg,light-dark(#ffffff8c,#edddff1e),transparent 56%) no-repeat,
+      var(--glass-fill);
   }
 }
 
