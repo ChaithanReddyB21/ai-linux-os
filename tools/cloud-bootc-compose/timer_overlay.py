@@ -21,7 +21,7 @@ PINS = {
     "boot.py": "fc575c98dd27b97082a7dcc4286c44bf9191df6c3672cd756afff389bfa137f5",
     "plasma.py": "111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697",
     "timer_login_ready.py.in": "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab",
-    "guest_timer_probe.py": "e856eee38017ed6452a2cbd7b1617eb9b0590d9dd2842e7c1fe10a191e0a88ec",
+    "guest_timer_probe.py": "d33d281c93f0187786c811355d29c6703b655ccc7f8842ccd2828fe4d669c6e6",
 }
 ASSETS = (
     "be312174712470cc3c3fc26ff150333656f9c73a72d8c733e455db9bcd48e39e",
@@ -54,6 +54,8 @@ ADMISSION_DETAIL = {
 }
 CLEANUP_DETAIL = {
     "CLEAN_REVOKE": "CLEANUP_REVOKE",
+    # Both stopping the timer and removing its enable link are deactivation.
+    "CLEAN_TIMER_STOP": "CLEANUP_DISABLE",
     "CLEAN_DISABLE": "CLEANUP_DISABLE",
     "CLEAN_STOP": "CLEANUP_STOP",
     "CLEAN_TIMER": "CLEANUP_TIMER_STATE",

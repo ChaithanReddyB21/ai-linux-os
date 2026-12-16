@@ -249,6 +249,7 @@ class Offline(unittest.TestCase):
         diag=f"DUSK-TIMER-DIAG:{NONCE}:CLEANUP:".encode()
         for reason,label in (
             ("CLEAN_REVOKE","CLEANUP_REVOKE"),
+            ("CLEAN_TIMER_STOP","CLEANUP_DISABLE"),
             ("CLEAN_DISABLE","CLEANUP_DISABLE"),
             ("CLEAN_STOP","CLEANUP_STOP"),
             ("CLEAN_TIMER","CLEANUP_TIMER_STATE"),
@@ -291,51 +292,87 @@ class Offline(unittest.TestCase):
         self.assertEqual(a.transcript(early+diag+b"CLEAN_DISABLE\n"+reject,NONCE),"SERIAL_PROBE")
 
     def test_guest_cleanup_uses_real_order_with_synthetic_commands(self):
+        # Exercise turn_off -> show/query/pairs -> cmd. Only the process boundary
+        # is simulated; a command fault must not prevent the other shutdowns.
         guest=self.pinned_guest()
         timer,service=guest.TIMER,guest.SERVICE
-        commands=[["disable","--now",timer],["stop",service],["clean","--what=state",timer]]
-        for scenario,reason,count in (
-            ("ok",None,3),("disable","CLEAN_DISABLE",2),("stop","CLEAN_STOP",2),
-            ("both","CLEAN_STOP",2),("active","CLEAN_TIMER",2),("enabled","CLEAN_TIMER",2),
-            ("busy","CLEAN_SERVICE",2),("unsafe","CLEAN_TIMER_STAMP",2),
-            ("clean","CLEAN_STAMP",3),("left","CLEAN_STAMP_LEFT",3),("absent",None,2),
+        commands=[
+            ["stop",timer],
+            ["stop",service],
+            ["disable",timer],
+            ["show","--all",timer,"--property=ActiveState","--property=UnitFileState"],
+            ["show","--all",service,"--property=ActiveState"],
+            ["clean","--what=state",timer],
+        ]
+        for scenario,faults,reason,count in (
+            ("ok",{},None,6),
+            ("absent",{},None,5),
+            ("timer_stop",{0:"exit"},"CLEAN_TIMER_STOP",3),
+            ("service_stop",{1:"exit"},"CLEAN_STOP",3),
+            ("disable",{2:"exit"},"CLEAN_DISABLE",3),
+            ("all_fail",{0:"exit",1:"exit",2:"timeout"},"CLEAN_TIMER_STOP",3),
+            ("stop_disable",{1:"exit",2:"exit"},"CLEAN_STOP",3),
+            ("timer_timeout",{0:"timeout",1:"exit"},"QUERY_TIMEOUT",3),
+            ("service_timeout",{1:"timeout",2:"exit"},"QUERY_TIMEOUT",3),
+            ("disable_timeout",{2:"timeout"},"QUERY_TIMEOUT",3),
+            ("timer_query",{3:"exit"},"QUERY_FAILED",4),
+            ("service_query",{4:"timeout"},"QUERY_TIMEOUT",5),
+            ("active",{},"CLEAN_TIMER",4),
+            ("enabled",{},"CLEAN_TIMER",4),
+            ("duplicate",{},"SYSTEMD_PROPERTIES",4),
+            ("busy",{},"CLEAN_SERVICE",5),
+            ("unexpected",{},"SYSTEMD_PROPERTIES",5),
+            ("hardlink",{},"CLEAN_TIMER_STAMP",5),
+            ("symlink",{},"CLEAN_TIMER_STAMP",5),
+            ("clean",{5:"exit"},"CLEAN_STAMP",6),
+            ("clean_timeout",{5:"timeout"},"QUERY_TIMEOUT",6),
+            ("left",{},"CLEAN_STAMP_LEFT",6),
         ):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
                 home=Path(tmp)
                 manager=guest.Manager((os.geteuid(),None,None,None,home,home))
                 stamp=manager.stamp=home/"stamp"
-                if scenario!="absent":
+                if scenario=="symlink":
+                    stamp.symlink_to(home/"missing")
+                elif scenario!="absent":
                     stamp.touch()
-                if scenario=="unsafe":
+                if scenario=="hardlink":
                     os.link(stamp,home/"alias")
                 calls=[]
-                def run(argv,env):
+                def run(argv,*,timeout,check,env,stdout,stderr):
                     self.assertIs(env,manager.env)
+                    self.assertEqual((timeout,check,stdout,stderr),
+                                     (10,True,subprocess.PIPE,subprocess.DEVNULL))
                     self.assertEqual(argv[:2],["/usr/bin/systemctl","--user"])
+                    i=len(calls)
                     calls.append(argv[2:])
-                    if scenario=="both" or argv[2]==scenario:
-                        if argv[2]=="stop":
-                            raise subprocess.TimeoutExpired(["PRIVATE"],10)
+                    self.assertEqual(argv[2:],commands[i])
+                    if faults.get(i)=="timeout":
+                        raise subprocess.TimeoutExpired(["PRIVATE"],10)
+                    if faults.get(i)=="exit":
                         raise subprocess.CalledProcessError(1,["PRIVATE"])
-                    if argv[2]=="clean" and scenario!="left":
+                    raw=b""
+                    if i==3:
+                        raw={"active":b"ActiveState=active\nUnitFileState=disabled\n",
+                             "enabled":b"ActiveState=inactive\nUnitFileState=enabled\n",
+                             "duplicate":b"ActiveState=inactive\nActiveState=inactive\n"
+                             }.get(scenario,b"UnitFileState=disabled\nActiveState=inactive\n")
+                    if i==4:
+                        raw={"busy":b"ActiveState=activating\n",
+                             "unexpected":b"ActiveState=inactive\nExtra=PRIVATE\n"
+                             }.get(scenario,b"ActiveState=inactive\n")
+                    if i==5 and scenario!="left":
                         stamp.unlink()
-                def show(unit,*keys):
-                    if unit==timer:
-                        self.assertEqual(keys,("ActiveState","UnitFileState"))
-                        return {"ActiveState":"active" if scenario=="active" else "inactive",
-                                "UnitFileState":"enabled" if scenario=="enabled" else "disabled"}
-                    self.assertEqual((unit,keys),(service,("ActiveState",)))
-                    return {"ActiveState":"active" if scenario=="busy" else "inactive"}
-                manager.show=show
-                with patch.object(guest,"cmd",side_effect=run):
+                    return subprocess.CompletedProcess(argv,0,raw)
+                with patch.object(guest.subprocess,"run",side_effect=run):
                     if reason:
-                        with self.assertRaises(guest.Blocked) as caught:
+                        with self.assertRaises((guest.Blocked,subprocess.SubprocessError)) as caught:
                             manager.turn_off()
                         self.assertEqual(guest.quiet_reason(caught.exception),reason)
-                        self.assertTrue(stamp.exists())
+                        self.assertTrue(os.path.lexists(stamp))
                     else:
                         manager.turn_off()
-                        self.assertFalse(stamp.exists())
+                        self.assertFalse(os.path.lexists(stamp))
                 self.assertEqual(calls,commands[:count])
 
     def test_wire_rejection_stages_are_distinct_and_never_pass(self):
@@ -428,6 +465,8 @@ class Offline(unittest.TestCase):
             ("live_forward","TIMER_LINK_TARGET"),("live_idle","TIMED_UNIT_FAILED"),
             ("live_disabled","TIMED_UNIT_FAILED"),("live_elapsed","TIMED_UNIT_FAILED"),("enable_error","QUERY_FAILED"),
             ("cleanup_error","CLEAN_TIMER"),("revoke","CLEAN_REVOKE"),
+            ("enable_and_stop","QUERY_FAILED"),("first_and_stop","TIMER_EDGE_MISSING"),
+            ("second_and_stop","SERVICE_EXIT_MISSING"),("revoke_and_stop","CLEAN_REVOKE"),
             ("extra","CLEAN_EXTRA"),("bad_db","CLEAN_SQLITE_STATE"),
         )
         timer,service = guest.TIMER,guest.SERVICE
@@ -454,12 +493,14 @@ class Offline(unittest.TestCase):
                     calls.append("enable")
                     active=True
                     now[0]=13.0
-                    if scenario=="enable_error":
+                    if scenario in ("enable_error","enable_and_stop"):
                         raise subprocess.CalledProcessError(1,["/synthetic/systemctl"])
                 def off():
                     nonlocal active
-                    self.assertEqual(consent.exists(),scenario=="revoke")
+                    self.assertEqual(consent.exists(),scenario in ("revoke","revoke_and_stop"))
                     calls.append("disable")
+                    if scenario.endswith("_and_stop"):
+                        raise guest.Blocked("CLEAN_STOP")
                     if scenario=="cleanup_error":
                         raise guest.Blocked("CLEAN_TIMER")
                     active=False
@@ -500,9 +541,11 @@ class Offline(unittest.TestCase):
                     self.assertEqual(calls[:3],["enable","live_target_state_checked","live_reverse_checked"])
                     self.assertEqual(threshold,12_000_000)
                     self.assertTrue(consent.exists())
+                    if scenario=="first_and_stop" or (previous and scenario=="second_and_stop"):
+                        raise guest.Blocked("SERVICE_EXIT_MISSING" if previous else "TIMER_EDGE_MISSING")
                     # Synthetic first tick happened during enable/link inspection.
                     if previous:
-                        if scenario=="revoke":
+                        if scenario in ("revoke","revoke_and_stop"):
                             consent.unlink()
                             consent.mkdir()
                         elif scenario=="extra":
@@ -529,9 +572,19 @@ class Offline(unittest.TestCase):
                         with self.assertRaises((guest.Blocked,subprocess.CalledProcessError)) as stopped:
                             exercise()
                         self.assertEqual(guest.quiet_reason(stopped.exception),reason)
-                self.assertEqual(consent.exists(),scenario=="revoke")
-                self.assertEqual(active,scenario=="cleanup_error")
-                failed_cleanup=scenario in ("cleanup_error","revoke","extra","bad_db")
+                self.assertEqual(consent.exists(),scenario in ("revoke","revoke_and_stop"))
+                self.assertEqual(active,scenario=="cleanup_error" or scenario.endswith("_and_stop"))
+                first={"enable_and_stop":"ENABLE","first_and_stop":"FIRST_EPOCH",
+                       "second_and_stop":"SECOND_EPOCH"}
+                if scenario in first:
+                    self.assertEqual(phases[-1],first[scenario])
+                    self.assertEqual(guest.quiet_reason(stopped.exception.__cause__),"CLEAN_STOP")
+                    self.assertEqual(calls[-1],"disable")
+                    self.assertTrue(db.exists())
+                    self.assertNotIn("DISABLED_AND_CLEAN",receipts)
+                    self.assertEqual(waits,[0] if scenario=="second_and_stop" else [])
+                    continue
+                failed_cleanup=scenario in ("cleanup_error","revoke","revoke_and_stop","extra","bad_db")
                 if failed_cleanup or scenario in ("ok","ok_running"):
                     self.assertEqual(waits,[0,12_500_000])
                 else:
@@ -542,7 +595,10 @@ class Offline(unittest.TestCase):
                     self.assertFalse(receipts)
                 else:
                     self.assertEqual(calls[-1],"disable")
-                    self.assertIn("CLEANUP",phases)
+                    if failed_cleanup or scenario in ("ok","ok_running"):
+                        self.assertIn("CLEANUP",phases)
+                    else:
+                        self.assertEqual(phases[-1],"ENABLE")
                 if failed_cleanup:
                     self.assertTrue(db.exists())
                     self.assertEqual(phases[-1],"CLEANUP")

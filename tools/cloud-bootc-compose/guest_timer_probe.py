@@ -4,16 +4,8 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-import os
 from pathlib import Path
-import pwd
-import re
-import shlex
-import sqlite3
-import stat
-import subprocess
-import sys
-import time
+import os, pwd, re, shlex, sqlite3, stat, subprocess, sys, time
 from uuid import UUID
 
 ACCOUNT = "duskkiosk"
@@ -21,6 +13,7 @@ TIMER = "dusk-routine.timer"
 SERVICE = "dusk-routine.service"
 UNITS = Path("/usr/lib/systemd/user")
 APP = Path("/usr/lib/ai-linux-os")
+ENFORCE=Path("/sys/fs/selinux/enforce")
 READY = Path("/run/dusk-routine-fixture/login-ready")
 CONSENT = "background-routines.enabled"
 DB = "routines.sqlite3"
@@ -33,12 +26,12 @@ TIMER_ADMISSION SEED CONSENT ENABLE FIRST_EPOCH
 FIRST_AUDIT SECOND_EPOCH SECOND_AUDIT CLEANUP FINAL_IDENTITY
 """.split())
 DIAG_REASONS = frozenset("""
-UNSAFE_INPUT CHANGED_INPUT COMMAND_OUTPUT SYSTEMD_PROPERTIES DISPOSABLE_USER
+EXPLICIT_TEST_ONLY TEST_PINS UNSAFE_INPUT CHANGED_INPUT COMMAND_OUTPUT SYSTEMD_PROPERTIES DISPOSABLE_USER
 VM_ENFORCING NONADMIN BOOT_ID LOGIN_MARKER EXISTING_LOCAL_LOGIN
 EXISTING_USER_MANAGER USER_BUS LOOPBACK_ONLY DISPOSABLE_HOME PINNED_USER_UNIT
 REQUIRED_CONSENT EXPECTED_SCHEDULER QUIET_UNIT_ENTRY TYPED_SYSTEMD_PROPERTIES MANAGER_STATE_ENV
 FRESH_TIMER_STAMP INSTALLED_UNIT_SHAPE TIMER_OWNS_SERVICE CLEAN_TIMER CLEAN_SERVICE
-CLEAN_DISABLE CLEAN_STOP CLEAN_STAMP CLEAN_STAMP_LEFT CLEAN_EXTRA CLEAN_REVOKE
+CLEAN_TIMER_STOP CLEAN_DISABLE CLEAN_STOP CLEAN_STAMP CLEAN_STAMP_LEFT CLEAN_EXTRA CLEAN_REVOKE
 TIMER_LINK_TARGET TIMER_LINK_TRIGGERED_BY TIMER_LINK_TYPE TIMER_LINK_RESTART
 CLEAN_TIMER_STAMP WORKBENCH_ACTIVE TIMED_UNIT_FAILED NOT_MINUTELY FRESH_PRIVATE_STATE
 SQLITE_INTEGRITY OFF_BY_DEFAULT REALTIME_STEPPED SEED_UNIQUE SEED_STATE
@@ -49,8 +42,10 @@ QUERY_TIMEOUT QUERY_FAILED INPUT_UNAVAILABLE INTERRUPTED UNCLASSIFIED
 
 
 def quiet_reason(exc):
-    if isinstance(exc, Blocked) and len(exc.args)==1 and type(exc.args[0]) is str:
-        return exc.args[0] if exc.args[0] in DIAG_REASONS else "UNCLASSIFIED"
+    if isinstance(exc,Blocked) and len(exc.args)==1:
+        x=exc.args[0]
+        if type(x) is str and x in DIAG_REASONS:
+            return x
     if isinstance(exc, subprocess.TimeoutExpired):
         return "QUERY_TIMEOUT"
     if isinstance(exc, subprocess.CalledProcessError):
@@ -91,7 +86,7 @@ def cmd(arguments, env=None):
                             env=env or {"PATH":"/usr/bin:/bin","LANG":"C"},
                             stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     need(len(result.stdout) < 32768, "COMMAND_OUTPUT")
-    return result.stdout.decode("utf-8", errors="strict").strip()
+    return result.stdout.decode().strip()
 
 
 def pairs(raw, keys):
@@ -107,9 +102,7 @@ def query(args, keys, env=None):
 
 
 def loopback_only(raw):
-    names = [line.partition(":")[0].strip() for line in raw.splitlines()[2:]
-             if ":" in line]
-    return names == ["lo"]
+    return [s.partition(":")[0].strip() for s in raw.splitlines()[2:] if ":" in s]==["lo"]
 
 
 def exact_login(nonce, diagnostic=lambda phase: None):
@@ -120,7 +113,7 @@ def exact_login(nonce, diagnostic=lambda phase: None):
          ("/home/duskkiosk","/var/home/duskkiosk"), "DISPOSABLE_USER")
     need(cmd(["/usr/bin/systemd-detect-virt","--vm"]) in ("kvm","qemu")
          and Path("/run/ostree-booted").is_file()
-         and Path("/sys/fs/selinux/enforce").read_text().strip()=="1", "VM_ENFORCING")
+         and ENFORCE.read_text().strip()=="1", "VM_ENFORCING")
     cap = [x.split()[-1] for x in Path("/proc/self/status").read_text().splitlines()
            if x.startswith("CapEff:")]
     need(len(cap)==1 and int(cap[0],16)==0, "NONADMIN")
@@ -168,10 +161,8 @@ def check_units(service_pin,timer_pin):
     for name,pin in ((SERVICE,service_pin),(TIMER,timer_pin)):
         raw = read(UNITS/name,owner=0)
         need(sha256(raw).hexdigest()==pin, "PINNED_USER_UNIT")
-        text = raw.decode("utf-8")
-        need(text.splitlines().count("ConditionPathExists=%S/ai-linux-os/"+CONSENT)==1,
-             "REQUIRED_CONSENT")
-        contents[name]=text.splitlines()
+        lines=contents[name]=raw.decode().splitlines()
+        need(lines.count("ConditionPathExists=%S/ai-linux-os/"+CONSENT)==1,"REQUIRED_CONSENT")
     need("OnCalendar=minutely" in contents[TIMER] and "Type=oneshot" in contents[SERVICE],
          "EXPECTED_SCHEDULER")
     entries = [row.split("=",1)[1] for row in contents[SERVICE] if row.startswith("ExecStart=")]
@@ -183,7 +174,7 @@ def check_units(service_pin,timer_pin):
 class Manager:
     def __init__(self, ident):
         uid, _, _, _, runtime, home = ident
-        self.uid,self.home = uid,home
+        self.uid,self.home=uid,home
         self.stamp = None
         self.env = {"PATH":"/usr/bin:/bin","LANG":"C","HOME":str(home),
                     "XDG_RUNTIME_DIR":str(runtime),
@@ -240,6 +231,11 @@ class Manager:
         need(service.get("Restart")=="no","TIMER_LINK_RESTART")
         need(service=={"TriggeredBy":link,"Type":"oneshot","Restart":"no"},"TIMER_OWNS_SERVICE")
 
+    def check_off(self,reason=None):
+        need(self.show(TIMER,"ActiveState","UnitFileState")==
+             {"ActiveState":"inactive","UnitFileState":"disabled"},reason or "CLEAN_TIMER")
+        need(self.show(SERVICE,"ActiveState")=={"ActiveState":"inactive"},reason or "CLEAN_SERVICE")
+
     def turn_on(self):
         cmd([*CTL,"enable","--now",TIMER],self.env)
 
@@ -247,15 +243,18 @@ class Manager:
         def run(reason,*args):
             try:
                 cmd([*CTL,*args],self.env)
-            except subprocess.SubprocessError:
+            except subprocess.CalledProcessError:
                 raise Blocked(reason) from None
-        try:
-            run("CLEAN_DISABLE","disable","--now",TIMER)
-        finally:
-            run("CLEAN_STOP","stop",SERVICE)
-        need(self.show(TIMER,"ActiveState","UnitFileState")==
-             {"ActiveState":"inactive","UnitFileState":"disabled"}, "CLEAN_TIMER")
-        need(self.show(SERVICE,"ActiveState")=={"ActiveState":"inactive"}, "CLEAN_SERVICE")
+        first=None
+        for args in (("CLEAN_TIMER_STOP","stop",TIMER),("CLEAN_STOP","stop",SERVICE),
+                     ("CLEAN_DISABLE","disable",TIMER)):
+            try:
+                run(*args)
+            except (Exception,KeyboardInterrupt) as e:
+                if first is None: first=e
+        if first is not None:
+            raise first
+        self.check_off()
         if self.stamp is not None and os.path.lexists(self.stamp):
             s=self.stamp.lstat()
             need(stat.S_ISREG(s.st_mode) and s.st_uid==self.uid and s.st_nlink==1,
@@ -327,10 +326,10 @@ def state_guards(path,uid):
 
 
 def read_counts(db):
-    with closing(sqlite3.connect(db.as_uri()+"?mode=ro",uri=True)) as connection:
-        need(connection.execute("PRAGMA integrity_check").fetchall()==[("ok",)] and
-             connection.execute("PRAGMA foreign_key_check").fetchall()==[], "SQLITE_INTEGRITY")
-        return tuple(connection.execute(query).fetchall() for query in (
+    with closing(sqlite3.connect(db.as_uri()+"?mode=ro",uri=True)) as conn:
+        need(conn.execute("PRAGMA integrity_check").fetchall()==[("ok",)] and
+             conn.execute("PRAGMA foreign_key_check").fetchall()==[], "SQLITE_INTEGRITY")
+        return tuple(conn.execute(query).fetchall() for query in (
             "SELECT id,title,at,tz,next_at FROM routine_schedule",
             "SELECT routine_id,scheduled_at,status FROM routine_run",
             "SELECT routine_id,title,scheduled_at,completed_at FROM routine_entry",
@@ -341,20 +340,36 @@ def utc_stamp(d):
     return d.isoformat(timespec="microseconds").replace("+00:00","Z")
 
 
+def cleanup(manager,state,armed):
+    db=state/DB
+    if armed:
+        revoked=False
+        try:
+            (state/CONSENT).unlink()
+            revoked=True
+        finally:
+            try:
+                manager.turn_off()
+            finally:
+                need(revoked,"CLEAN_REVOKE")
+    entries={p.name for p in state.iterdir()}
+    need(entries <= {DB}, "CLEAN_EXTRA")
+    if DB in entries:
+        s=db.lstat()
+        need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_uid==os.geteuid(),
+             "CLEAN_SQLITE_STATE")
+        db.unlink()
+    need(not list(state.iterdir()),"CLEAN_PRIVATE_STATE")
+
+
 def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.sleep,
             utc_now=lambda:datetime.now(UTC), diagnostic=lambda phase: None):
-    phase="TIMER_ADMISSION"
-    def track(step):
-        nonlocal phase
-        phase=step
-        diagnostic(step)
-    track(phase)
+    track=diagnostic
+    track("TIMER_ADMISSION")
     manager.package_shape()
     manager.check_link(pre=True)
-    need(manager.show(TIMER,"ActiveState","UnitFileState")==
-         {"ActiveState":"inactive","UnitFileState":"disabled"} and
-         manager.show(SERVICE,"ActiveState")=={"ActiveState":"inactive"}
-         and manager.trigger()==0 and manager.invocation().start==0,"OFF_BY_DEFAULT")
+    manager.check_off("OFF_BY_DEFAULT")
+    need(manager.trigger()==0 and manager.invocation().start==0,"OFF_BY_DEFAULT")
     manager.workbench_closed()
     announce("OFF_BY_DEFAULT")
     track("SEED")
@@ -399,26 +414,15 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
         track("SECOND_AUDIT")
         need(read_counts(db)==once,"SECOND_TIMER_DUPLICATE")
         announce("TIMER_SECOND_UNIQUE")
-    finally:
-        failed_phase=phase
-        track("CLEANUP")
-        if armed:
-            # Revoke first.
-            try:
-                consent.unlink()
-            except OSError:
-                raise Blocked("CLEAN_REVOKE") from None
-            finally:
-                manager.turn_off()
-        entries={p.name for p in state.iterdir()}
-        need(entries <= {DB}, "CLEAN_EXTRA")
-        if DB in entries:
-            s=db.lstat()
-            need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_uid==os.geteuid(),
-                 "CLEAN_SQLITE_STATE")
-            db.unlink()
-        need(not list(state.iterdir()),"CLEAN_PRIVATE_STATE")
-        track(failed_phase)
+    except BaseException as prior:
+        # Teardown must not mask the original proof failure.
+        try:
+            cleanup(manager,state,armed)
+        except BaseException as error:
+            raise prior from error
+        raise
+    track("CLEANUP")
+    cleanup(manager,state,armed)
     announce("DISABLED_AND_CLEAN")
 
 
@@ -428,10 +432,8 @@ def main(args):
     nonce,service_pin,timer_pin,routine_pin=args[1:]
     need(re.fullmatch("[a-f0-9]{32}",nonce) and all(re.fullmatch("[a-f0-9]{64}",x)
          for x in (service_pin,timer_pin,routine_pin)), "TEST_PINS")
-    phase="LOGIN"
-    def diagnostic(step):
-        nonlocal phase
-        phase=step
+    phases=["LOGIN"]
+    diagnostic=phases.append
     try:
         ident=exact_login(nonce,diagnostic)
         uid,_,_,_,_,home=ident
@@ -452,12 +454,11 @@ def main(args):
         announce("EXISTING_LOCAL_MANAGER")
         observe(manager,state,routines.RoutineStore,announce,diagnostic=diagnostic)
         diagnostic("FINAL_IDENTITY")
-        need(exact_login(nonce)==ident and Path("/sys/fs/selinux/enforce").read_text().strip()=="1",
-             "SAME_MANAGER_ENFORCING")
+        need(exact_login(nonce)==ident and ENFORCE.read_text().strip()=="1","SAME_MANAGER_ENFORCING")
         manager.workbench_closed()
         announce("DONE")
     except (Exception, KeyboardInterrupt) as exc:
-        emit_diagnostic(nonce,phase,exc)
+        emit_diagnostic(nonce,phases[-1],exc)
         raise Blocked(quiet_reason(exc)) from None
 
 
@@ -465,7 +466,6 @@ if __name__=="__main__":
     try:
         main(sys.argv[1:])
     except Blocked as fail:
-        token=fail.args[0] if fail.args in (("EXPLICIT_TEST_ONLY",),("TEST_PINS",)) else quiet_reason(fail)
-        sys.exit("BLOCKED "+token)
+        sys.exit("BLOCKED "+quiet_reason(fail))
     except Exception:
         sys.exit("BLOCKED PRIVATE_TIMER_FIXTURE")
