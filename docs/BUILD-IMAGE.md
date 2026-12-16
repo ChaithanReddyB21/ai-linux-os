@@ -15,10 +15,10 @@ Run from the repository root. Substitute `python3` for `python` on Linux.
 
 ## 2. Pinned inputs and build contract
 
-The [Fedora Kinoite registry](https://quay.io/repository/fedora/fedora-kinoite?tab=tags) reported the following **2026-12-15** snapshot for tag 45:
+The [Fedora Kinoite registry](https://quay.io/repository/fedora/fedora-kinoite?tab=tags) reported the following **2026-12-16** snapshot for tag 45:
 
-- Version 45.20261215.0. Multi-platform index: `sha256:e06191b68f297de23bd051791a3ade419fc29ee69f36e539d9debf75d2f02bdc`.
-- Pinned linux/amd64 child: `sha256:4938777cbcbb604f23466f214fe9c89cac9efddd2157debb25a3d6206109968c` ([manifest](https://quay.io/api/v1/repository/fedora/fedora-kinoite/manifest/sha256:4938777cbcbb604f23466f214fe9c89cac9efddd2157debb25a3d6206109968c)). Registry labels: containers.bootc=1 and ostree.bootable=true. The manifest and config bytes match their digests. The previous base digest returned MANIFEST_UNKNOWN after the daily Fedora rotation. These are registry metadata checks for the isolated CI proof, not signature verification or boot evidence.
+- Version 45.20261216.0. Multi-platform index: `sha256:73f1f3ba4d73e5612bfb0d03cff01e9575deb9adf5741ba1d38a0cd8d482b00c`.
+- Pinned linux/amd64 child: `sha256:729f6b12b0f06e80d45f0c15efb02c23d815c38c98728f60e54246672f274ead` ([manifest](https://quay.io/api/v1/repository/fedora/fedora-kinoite/manifest/sha256:729f6b12b0f06e80d45f0c15efb02c23d815c38c98728f60e54246672f274ead)). Registry labels: containers.bootc=1 and ostree.bootable=true. The config digest is `sha256:19a3dc01bb62bd816e935fe16ef61d15a6adeb35002db94ce1e690008eb2411d`. The index, child manifest and config bytes match their digests. The previous 45.20261215.0 child (`sha256:4938777cbcbb604f23466f214fe9c89cac9efddd2157debb25a3d6206109968c`) returned HTTP 404 `MANIFEST_UNKNOWN` on December 16. These registry checks do not verify signatures, a full pull or a boot.
 
 The digest identifies exact input bytes; it does not authenticate the publisher. Refresh deliberately: verify the supported Fedora version, registry origin, signatures, amd64 digest and bootc labels first, update the FROM line, then rerun every gate. Never silently fall back to a rolling tag. There is no package-manager install step inside the derivative.
 
