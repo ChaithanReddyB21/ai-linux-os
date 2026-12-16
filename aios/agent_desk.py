@@ -144,6 +144,7 @@ class AgentDesk:
         self._expire()
         connected = self._state in ("ready", "controlled", "switching")
         return {
+            "backend_configured": self._backend is not None,
             "available": self._state in ("idle", "ready", "controlled"),
             "connected": connected,
             "state": self._state,

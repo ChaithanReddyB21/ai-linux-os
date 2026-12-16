@@ -47,11 +47,7 @@ def _seconds(value: float, ceiling: int) -> float:
     return float(value)
 
 
-def _require_host() -> None:
-    if sys.platform != "linux" or platform.machine() != "x86_64":
-        raise GuestError("This guest requires x86-64 Linux and KVM.")
-    if 0 in (os.getuid(), os.geteuid(), os.getgid(), os.getegid()):
-        raise GuestError("Never run the guest supervisor as root.")
+def _require_qemu() -> None:
     try:
         binary = _QEMU.resolve(strict=True)
         mode = binary.stat().st_mode
@@ -64,6 +60,33 @@ def _require_host() -> None:
                 raise GuestError("Untrusted QEMU installation.")
     except OSError:
         raise GuestError("A system QEMU installation is required.") from None
+
+
+def host_checks() -> dict:
+    """Read-only hints for the local Workbench. Never used to admit a guest."""
+    supported = sys.platform == "linux" and platform.machine() == "x86_64"
+    checks = {"linux_x64": supported, "qemu": None, "kvm_device": None}
+    if not supported:
+        return checks
+    try:
+        _require_qemu()
+    except (GuestError, RuntimeError):  # Path.resolve can encounter a symlink loop.
+        checks["qemu"] = False
+    else:
+        checks["qemu"] = True
+    try:
+        checks["kvm_device"] = stat.S_ISCHR(os.lstat("/dev/kvm").st_mode)
+    except OSError:
+        checks["kvm_device"] = False
+    return checks
+
+
+def _require_host() -> None:
+    if sys.platform != "linux" or platform.machine() != "x86_64":
+        raise GuestError("This guest requires x86-64 Linux and KVM.")
+    if 0 in (os.getuid(), os.geteuid(), os.getgid(), os.getegid()):
+        raise GuestError("Never run the guest supervisor as root.")
+    _require_qemu()
     try:
         fd = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
         try:
