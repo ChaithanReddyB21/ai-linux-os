@@ -335,3 +335,110 @@ dialog .actions {justify-content:flex-end}
   .compact-reminder {border:1px solid CanvasText;padding-bottom:1rem}
   #view .compact-reminder>svg:last-child {display:none}
 }
+
+/* Compact Workbench glass. It refracts only the page's static backdrop.
+   The same layout defaults to opaque surfaces; no filter or animation is required. */
+[data-route=compact] body {
+  --canvas:light-dark(#f0edf7,#151321);
+  --surface:light-dark(#fffdfa,#272438);
+  --muted-surface:light-dark(#f1edf8,#332e45);
+  --sub:light-dark(#535064,#cec7df);
+  --accent:light-dark(#553b93,#dfd0ff);
+  --focus:light-dark(#4e33a1,#f4e8ff);
+  --line:light-dark(#c4bace,#5b526d);
+  --glass-edge:light-dark(#bdb2ca,#6c617f);
+  --glass-shine:light-dark(#ffffffcc,#f2e8ff2e);
+  --field-edge:light-dark(#736380,#b3a4c9);
+  --glass-shadow:light-dark(#31214321,#08061155);
+  background:var(--canvas);
+}
+[data-route=compact] header,
+.compact-tasks,
+.compact-details {
+  border:1px solid var(--glass-edge);
+  border-radius:1.08rem;
+  background:linear-gradient(142deg,light-dark(#fffcff,#342d49),light-dark(#f5eff9,#242037));
+  box-shadow:inset 0 1px 0 var(--glass-shine),0 .75rem 2rem var(--glass-shadow);
+}
+[data-route=compact] header {
+  margin:.8rem clamp(1rem,3.5vw,2rem) 0;
+  padding:.44rem .75rem;
+}
+[data-route=compact] .title {margin:.3rem 0 .8rem}
+[data-route=compact] h1 {font-size:2.05rem}
+.compact-grid {gap:clamp(.8rem,2vw,1.2rem)}
+.compact-tasks,.compact-details {padding:.74rem .9rem}
+.compact-tasks .compact-head h2 {font-variant-numeric:tabular-nums}
+.compact-tasks .quick-add {margin-bottom:.65rem}
+.compact-tasks li {padding:.51rem 0}
+.compact-tasks li:last-child {padding-bottom:.22rem}
+.compact-details .row-link {padding:.58rem .35rem;border-radius:.6rem}
+.compact-details .row-link+.row-link {position:relative}
+.compact-details .row-link+.row-link::before {
+  content:"";position:absolute;inset:.02rem .35rem auto;border-top:1px solid var(--line);
+}
+.compact-details .badge {border:1px solid var(--line)}
+.compact-reminder {
+  border:1px solid #8975a5;
+  box-shadow:inset 0 1px 0 #f0dcff36;
+}
+[data-route=compact] #refresh {
+  background:var(--muted-surface);
+  border-color:var(--field-edge);
+}
+[data-route=compact] #refresh:hover {background:var(--soft)}
+[data-route=compact] .compact-expand {
+  padding-inline:.58rem;
+  border:1px solid transparent;
+  border-radius:.55rem;
+}
+[data-route=compact] .compact-expand:hover {
+  background:var(--muted-surface);
+  border-color:var(--glass-edge);
+}
+.compact-tasks .quick-add input {border-color:var(--field-edge)}
+.compact-tasks .quick-add input:focus-visible {border-color:transparent}
+.compact-tasks button.primary {color:light-dark(#fff,#221835)}
+@media(max-width:25rem) {
+  .compact-tasks,.compact-details {padding:.6rem .72rem}
+}
+
+@supports (backdrop-filter:blur(1px)) {
+  @media (prefers-reduced-transparency:no-preference) and (forced-colors:none) {
+    [data-route=compact] body {
+      --glass-fill:light-dark(#fffaf2e3,#1d192ed4);
+      --glass-edge:light-dark(#9482a1,#897c9d);
+      --glass-shine:light-dark(#ffffffe0,#f8ebff46);
+      background:
+        radial-gradient(ellipse at 97% 0%,light-dark(#f2cfcf,#7b4455),transparent 44%),
+        radial-gradient(ellipse at 76% 26%,light-dark(#e4d7fa,#605496),transparent 58%),
+        radial-gradient(ellipse at 0% 104%,light-dark(#c9d9e9,#345972),transparent 53%),
+        radial-gradient(ellipse 120% 98% at 112% 128%, transparent 91%, light-dark(#f7f0fbd4,#a8a0eb62) 92%, transparent 94%),
+        var(--canvas);
+    }
+    [data-route=compact] header,
+    .compact-tasks,
+    .compact-details {
+      background:
+        linear-gradient(150deg,light-dark(#ffffff8c,#edddff1e),transparent 56%) no-repeat,
+        var(--glass-fill);
+      backdrop-filter:blur(14px);
+    }
+  }
+}
+
+@media (forced-colors:active) {
+  [data-route=compact] header,.compact-tasks,.compact-details,.compact-reminder,
+  [data-route=compact] #refresh,.compact-details .badge {
+    border-color:CanvasText;
+    box-shadow:none;
+  }
+  [data-route=compact] body,[data-route=compact] header,.compact-tasks,.compact-details {
+    background:Canvas;color:CanvasText;
+  }
+  .compact-reminder {background:Canvas;color:LinkText}
+  .compact-reminder p {color:CanvasText}
+  .compact-tasks .quick-add input {border-color:CanvasText}
+  .compact-tasks .quick-add input:focus-visible {outline-color:Highlight}
+  .compact-tasks button.primary {color:ButtonText}
+}

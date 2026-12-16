@@ -38,6 +38,11 @@ COMMAND_ENTRY = "desktop/plasma/ai-linux-os-command-center.desktop"
 COMMAND_ICON = "desktop/plasma/ai-linux-os-command-center.svg"
 APP_ICON = "/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg"
 USER_UNITS = ("dusk-routine.service", "dusk-routine.timer")
+GLASS_ASSETS = (
+    "metadata.json", "plasmarc", "colors", "widgets/panel-background.svg",
+    "translucent/widgets/panel-background.svg", "solid/widgets/panel-background.svg",
+    "opaque/widgets/panel-background.svg",
+)
 EXTRAS = {
     DESK_ENTRY: "usr/share/applications/ai-linux-os-agent-desk.desktop",
     COMMAND_ENTRY: "usr/share/applications/ai-linux-os-command-center.desktop",
@@ -46,6 +51,8 @@ EXTRAS = {
     WALLPAPER: "usr/share/ai-linux-os/dusk/Dusk.png",
     **{f"desktop/plasma/dusk-night/{name}": f"usr/share/plasma/desktoptheme/dusk-night/{name}"
        for name in ("metadata.json", "plasmarc", "colors")},
+    **{f"desktop/plasma/dusk-glass/{name}": f"usr/share/plasma/desktoptheme/dusk-glass/{name}"
+       for name in GLASS_ASSETS},
     **{f"desktop/systemd/{name}": f"usr/lib/systemd/user/{name}" for name in USER_UNITS},
 }
 DISKS = ("qcow2",)
