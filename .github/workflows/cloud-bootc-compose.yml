@@ -150,13 +150,13 @@ jobs:
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=TIMER_HELPERS_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_overlay.py" > "$work/timer_overlay.py"
-          echo '53855821d9939ac87c81f520b7d0cb55a1b16d9828f6844bbb40bc5f4274490a  ../timer_overlay.py' | sha256sum --check --status
+          echo '71cdfcab6bf4bca8e28e44c705547f95efde02ec47b913150c628fbb41e18250  ../timer_overlay.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_login_ready.py.in" > "$work/timer_login_ready.py.in"
           echo 'eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  ../timer_login_ready.py.in' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/guest_timer_probe.py" > "$work/guest_timer_probe.py"
-          echo 'd33d281c93f0187786c811355d29c6703b655ccc7f8842ccd2828fe4d669c6e6  ../guest_timer_probe.py' | sha256sum --check --status
+          echo 'da640f09d7f239c2791b2d5519ec4e449cc670322b32b39c201bc9af29cb2443  ../guest_timer_probe.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_timer_overlay.py" > "$work/test_timer_overlay.py"
-          echo '756114d642d86458d696c322e7c69979827acfbf7297da7001bd20f53374481a  ../test_timer_overlay.py' | sha256sum --check --status
+          echo 'f0d1edd62ed06d490b256c925b5e57fd7f530d5e364c595aa3913bb129d106ac  ../test_timer_overlay.py' | sha256sum --check --status
           gate=TIMER_PAYLOAD_PREFLIGHT
           shape=$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -I -B "$work/timer_overlay.py" --preflight 3>&-)
           [[ "$shape" =~ ^PASS[[:space:]]STATIC_TIMER_OVERLAY[[:space:]]([1-9][0-9]{0,4})[[:space:]]NO_VM$ ]]
@@ -693,13 +693,13 @@ jobs:
           [[ -f "$work/plasma.py" && ! -L "$work/plasma.py" && -O "$work/plasma.py" ]]
           echo "d1876f96bfa882cac09326bac88c312e82e5866da2a0e215b05df5f75fbdf55b  $work/plasma.py" | sha256sum --check --status
           [[ -f "$work/timer_overlay.py" && ! -L "$work/timer_overlay.py" && -O "$work/timer_overlay.py" ]]
-          echo "53855821d9939ac87c81f520b7d0cb55a1b16d9828f6844bbb40bc5f4274490a  $work/timer_overlay.py" | sha256sum --check --status
+          echo "71cdfcab6bf4bca8e28e44c705547f95efde02ec47b913150c628fbb41e18250  $work/timer_overlay.py" | sha256sum --check --status
           [[ -f "$work/timer_login_ready.py.in" && ! -L "$work/timer_login_ready.py.in" && -O "$work/timer_login_ready.py.in" ]]
           echo "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  $work/timer_login_ready.py.in" | sha256sum --check --status
           [[ -f "$work/guest_timer_probe.py" && ! -L "$work/guest_timer_probe.py" && -O "$work/guest_timer_probe.py" ]]
-          echo "d33d281c93f0187786c811355d29c6703b655ccc7f8842ccd2828fe4d669c6e6  $work/guest_timer_probe.py" | sha256sum --check --status
+          echo "da640f09d7f239c2791b2d5519ec4e449cc670322b32b39c201bc9af29cb2443  $work/guest_timer_probe.py" | sha256sum --check --status
           [[ -f "$work/test_timer_overlay.py" && ! -L "$work/test_timer_overlay.py" && -O "$work/test_timer_overlay.py" ]]
-          echo "756114d642d86458d696c322e7c69979827acfbf7297da7001bd20f53374481a  $work/test_timer_overlay.py" | sha256sum --check --status
+          echo "f0d1edd62ed06d490b256c925b5e57fd7f530d5e364c595aa3913bb129d106ac  $work/test_timer_overlay.py" | sha256sum --check --status
           home=$(mktemp -d "$work/timer-home.XXXXXXXX")
           receipt=$(mktemp "$home/receipt.XXXXXXXX")
           gate=DUSK_TIMER_VM
@@ -727,6 +727,9 @@ jobs:
                    b'ADMISSION_QUERY_FAILED', b'ADMISSION_QUERY_TIMEOUT',
                    b'FIRST_EPOCH_CONSENT_IO', b'FIRST_EPOCH_CLOCK',
                    b'FIRST_EPOCH_ENABLE_QUERY_FAILED', b'FIRST_EPOCH_ENABLE_QUERY_TIMEOUT',
+                   b'FIRST_EPOCH_ENABLE_COMMAND_TIMEOUT',
+                   b'FIRST_EPOCH_ENABLE_TIMER_READBACK_TIMEOUT',
+                   b'FIRST_EPOCH_ENABLE_SERVICE_READBACK_TIMEOUT',
                    b'FIRST_EPOCH_ENABLE_IO', b'FIRST_EPOCH_LINK_STATE',
                    b'FIRST_EPOCH_LINK_TARGET', b'FIRST_EPOCH_LINK_TRIGGERED_BY',
                    b'FIRST_EPOCH_LINK_TYPE', b'FIRST_EPOCH_LINK_RESTART',

@@ -1,28 +1,27 @@
 #!/usr/bin/env python3
-"""Private --test-only timer proof."""
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC,datetime,timedelta
 from hashlib import sha256
 from pathlib import Path
-import os, pwd, re, shlex, sqlite3, stat, subprocess, sys, time
+import os,pwd,re,shlex,sqlite3,stat,subprocess,sys,time
 from uuid import UUID
 
-ACCOUNT = "duskkiosk"
-TIMER = "dusk-routine.timer"
-SERVICE = "dusk-routine.service"
-UNITS = Path("/usr/lib/systemd/user")
-APP = Path("/usr/lib/ai-linux-os")
+ACCOUNT="duskkiosk"
+TIMER="dusk-routine.timer"
+SERVICE="dusk-routine.service"
+UNITS=Path("/usr/lib/systemd/user")
+APP=Path("/usr/lib/ai-linux-os")
 ENFORCE=Path("/sys/fs/selinux/enforce")
 READY = Path("/run/dusk-routine-fixture/login-ready")
-CONSENT = "background-routines.enabled"
-DB = "routines.sqlite3"
-TITLE = "Synthetic Dusk timer verification"
-MAX_WAIT = 155
-CTL = ("/usr/bin/systemctl","--user")
+CONSENT="background-routines.enabled"
+DB="routines.sqlite3"
+TITLE="Synthetic Dusk timer verification"
+MAX_WAIT=155
+CTL=("/usr/bin/systemctl","--user")
 DIAG_PHASES = frozenset("""
 LOGIN USER_MANAGER NETWORK PINNED_UNITS MANAGER_BIND
-TIMER_ADMISSION SEED CONSENT ENABLE FIRST_EPOCH
+TIMER_ADMISSION SEED CONSENT ENABLE ACT FWD REV FIRST_EPOCH
 FIRST_AUDIT SECOND_EPOCH SECOND_AUDIT CLEANUP FINAL_IDENTITY
 """.split())
 DIAG_REASONS = frozenset("""
@@ -216,14 +215,16 @@ class Manager:
                  sha256(read(d,owner=0,bound=600)).hexdigest()=="65ada61f9dc2af8c0cf87c3c71fe0eea50a664c07d451cb478238aed64f1cf41")),
                  "INSTALLED_UNIT_SHAPE")
 
-    def check_link(self,*,pre):
+    def check_link(self,*,pre,d=lambda s:None):
         keys=("Unit",) if pre else ("Unit","ActiveState","UnitFileState","SubState")
+        d("FWD")
         timer=self.show(TIMER,*keys)
         if not pre:
             need((timer.pop("ActiveState"),timer.pop("UnitFileState"))==("active","enabled")
                  and timer.pop("SubState") in ("waiting","running"),"TIMED_UNIT_FAILED")
         need(timer.get("Unit")==SERVICE,"TIMER_LINK_TARGET")
         need(timer=={"Unit":SERVICE},"TIMER_OWNS_SERVICE")
+        d("REV")
         service=self.show(SERVICE,"TriggeredBy","Type","Restart")
         link=service.get("TriggeredBy")
         need(link==TIMER or (pre and link==""),"TIMER_LINK_TRIGGERED_BY")
@@ -398,9 +399,9 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
             f.flush()
             os.fsync(f.fileno())
         threshold=int(checked_clock()*1_000_000)
-        track("ENABLE")
+        track("ACT")
         manager.turn_on()
-        manager.check_link(pre=False)
+        manager.check_link(pre=False,d=track)
         track("FIRST_EPOCH")
         first=wait_epoch(manager,threshold,clock=checked_clock,sleep=sleep)
         checked_clock()

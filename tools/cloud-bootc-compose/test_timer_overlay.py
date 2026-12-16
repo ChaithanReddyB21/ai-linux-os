@@ -260,6 +260,24 @@ class Offline(unittest.TestCase):
             ("ENABLE", "TIMER_LINK_RESTART", "LINK_RESTART"),
             ("ENABLE", "TIMER_OWNS_SERVICE", "LINK_SHAPE"),
             ("ENABLE", "SYSTEMD_PROPERTIES", "LINK_SHAPE"),
+            ("ACT", "QUERY_FAILED", "ENABLE_QUERY_FAILED"),
+            ("ACT", "INPUT_UNAVAILABLE", "ENABLE_IO"),
+            ("FWD", "QUERY_FAILED", "ENABLE_QUERY_FAILED"),
+            ("FWD", "INPUT_UNAVAILABLE", "ENABLE_IO"),
+            ("FWD", "TIMED_UNIT_FAILED", "LINK_STATE"),
+            ("FWD", "TIMER_LINK_TARGET", "LINK_TARGET"),
+            ("FWD", "TIMER_OWNS_SERVICE", "LINK_SHAPE"),
+            ("FWD", "SYSTEMD_PROPERTIES", "LINK_SHAPE"),
+            ("REV", "QUERY_FAILED", "ENABLE_QUERY_FAILED"),
+            ("REV", "INPUT_UNAVAILABLE", "ENABLE_IO"),
+            ("REV", "TIMER_LINK_TRIGGERED_BY", "LINK_TRIGGERED_BY"),
+            ("REV", "TIMER_LINK_TYPE", "LINK_TYPE"),
+            ("REV", "TIMER_LINK_RESTART", "LINK_RESTART"),
+            ("REV", "TIMER_OWNS_SERVICE", "LINK_SHAPE"),
+            ("REV", "SYSTEMD_PROPERTIES", "LINK_SHAPE"),
+            ("ACT", "QUERY_TIMEOUT", "ENABLE_COMMAND_TIMEOUT"),
+            ("FWD", "QUERY_TIMEOUT", "ENABLE_TIMER_READBACK_TIMEOUT"),
+            ("REV", "QUERY_TIMEOUT", "ENABLE_SERVICE_READBACK_TIMEOUT"),
             ("FIRST_EPOCH", "QUERY_FAILED", "WAIT_QUERY_FAILED"),
             ("FIRST_EPOCH", "QUERY_TIMEOUT", "WAIT_QUERY_TIMEOUT"),
             ("FIRST_EPOCH", "SYSTEMD_PROPERTIES", "WAIT_SHAPE"),
@@ -351,6 +369,54 @@ class Offline(unittest.TestCase):
             self.assertEqual(a.transcript(tail,NONCE),"CLEANUP")
         early=b"\n".join(stages[:13])+b"\n"
         self.assertEqual(a.transcript(early+diag+b"CLEAN_DISABLE\n"+reject,NONCE),"SERIAL_PROBE")
+
+    def test_enable_timeout_is_attributed_to_each_actual_command(self):
+        guest=self.pinned_guest()
+        timer,service=guest.TIMER,guest.SERVICE
+        commands=(
+            [*guest.CTL,"enable","--now",timer],
+            [*guest.CTL,"show","--all",timer,"--property=Unit",
+             "--property=ActiveState","--property=UnitFileState","--property=SubState"],
+            [*guest.CTL,"show","--all",service,"--property=TriggeredBy",
+             "--property=Type","--property=Restart"],
+        )
+        replies=(b"",f"Unit={service}\nActiveState=active\nUnitFileState=enabled\nSubState=waiting\n".encode(),
+                 f"TriggeredBy={timer}\nType=oneshot\nRestart=no\n".encode())
+        boundaries=(
+            ("ACT","FIRST_EPOCH_ENABLE_COMMAND_TIMEOUT"),
+            ("FWD","FIRST_EPOCH_ENABLE_TIMER_READBACK_TIMEOUT"),
+            ("REV","FIRST_EPOCH_ENABLE_SERVICE_READBACK_TIMEOUT"),
+        )
+        for failed,(phase,label) in enumerate(boundaries):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                manager=guest.Manager((os.geteuid(),None,None,None,root,root))
+                calls=[]
+                phases=["ACT"]
+                error=subprocess.TimeoutExpired(commands[failed],10,output=b"PRIVATE")
+                def run(argv,*,timeout,check,env,stdout,stderr):
+                    i=len(calls)
+                    self.assertEqual(argv,commands[i])
+                    self.assertEqual(phases[-1],boundaries[i][0])
+                    self.assertEqual((timeout,check,env,stdout,stderr),
+                                     (10,True,manager.env,subprocess.PIPE,subprocess.DEVNULL))
+                    calls.append(argv)
+                    if i==failed:
+                        raise error
+                    return subprocess.CompletedProcess(argv,0,replies[i])
+                with patch.object(guest.subprocess,"run",side_effect=run), self.assertRaises(subprocess.TimeoutExpired) as caught:
+                    manager.turn_on()
+                    manager.check_link(pre=False,d=phases.append)
+                self.assertIs(caught.exception,error)
+                self.assertEqual(calls,list(commands[:failed+1]))
+                buf=io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    guest.emit_diagnostic(NONCE,phases[-1],caught.exception)
+                row=buf.getvalue().encode("ascii")
+                self.assertEqual(row,f"DUSK-TIMER-DIAG:{NONCE}:{phase}:QUERY_TIMEOUT\n".encode())
+                transcript=b"\n".join(self.markers()[:14])+b"\n"+row+f"DUSK-PROBE:{NONCE}:REJECT\n".encode()
+                with self.assertRaisesRegex(a.Rejected,"^"+label+"$"):
+                    a.markers(transcript,NONCE)
 
     def test_guest_cleanup_uses_real_order_with_synthetic_commands(self):
         # Exercise turn_off -> show/query/pairs -> cmd. Only the process boundary
@@ -635,7 +701,7 @@ class Offline(unittest.TestCase):
                         self.assertEqual(guest.quiet_reason(stopped.exception),reason)
                 self.assertEqual(consent.exists(),scenario in ("revoke","revoke_and_stop"))
                 self.assertEqual(active,scenario=="cleanup_error" or scenario.endswith("_and_stop"))
-                first={"enable_and_stop":"ENABLE","first_and_stop":"FIRST_EPOCH",
+                first={"enable_and_stop":"ACT","first_and_stop":"FIRST_EPOCH",
                        "second_and_stop":"SECOND_EPOCH"}
                 if scenario in first:
                     self.assertEqual(phases[-1],first[scenario])
@@ -659,7 +725,9 @@ class Offline(unittest.TestCase):
                     if failed_cleanup or scenario in ("ok","ok_running"):
                         self.assertIn("CLEANUP",phases)
                     else:
-                        self.assertEqual(phases[-1],"ENABLE")
+                        boundary=("ACT" if scenario=="enable_error" else
+                                  "REV" if scenario in ("live_blank","live_reverse") else "FWD")
+                        self.assertEqual(phases[-1],boundary)
                 if failed_cleanup:
                     self.assertTrue(db.exists())
                     self.assertEqual(phases[-1],"CLEANUP")
