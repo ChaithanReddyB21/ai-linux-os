@@ -46,6 +46,8 @@ class LayerTest(unittest.TestCase):
             **{f"desktop/plasma/dusk-night/{name}": f"usr/share/plasma/desktoptheme/dusk-night/{name}"
                for name in ("metadata.json", "plasmarc", "colors")},
             "desktop/plasma/ai-linux-os-agent-desk.desktop": "usr/share/applications/ai-linux-os-agent-desk.desktop",
+            "desktop/plasma/ai-linux-os-command-center.desktop": "usr/share/applications/ai-linux-os-command-center.desktop",
+            "desktop/plasma/ai-linux-os-command-center.svg": "usr/share/icons/hicolor/scalable/apps/ai-linux-os-command-center.svg",
             "desktop/plasma/layout.js": "usr/share/ai-linux-os/dusk/layout.js",
             "desktop/plasma/Dusk.png": "usr/share/ai-linux-os/dusk/Dusk.png",
         }

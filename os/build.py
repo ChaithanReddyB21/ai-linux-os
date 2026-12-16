@@ -34,10 +34,14 @@ RECIPE = ("Containerfile", "ai-linux-os", "ai-linux-os.desktop")
 WALLPAPER = "desktop/plasma/Dusk.png"
 WALLPAPER_SHA256 = "67c79b6d472f92334e5b2b096d249868726c2b6cc3ae09e3a23bc409ffdb49d9"
 DESK_ENTRY = "desktop/plasma/ai-linux-os-agent-desk.desktop"
+COMMAND_ENTRY = "desktop/plasma/ai-linux-os-command-center.desktop"
+COMMAND_ICON = "desktop/plasma/ai-linux-os-command-center.svg"
 APP_ICON = "/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg"
 USER_UNITS = ("dusk-routine.service", "dusk-routine.timer")
 EXTRAS = {
     DESK_ENTRY: "usr/share/applications/ai-linux-os-agent-desk.desktop",
+    COMMAND_ENTRY: "usr/share/applications/ai-linux-os-command-center.desktop",
+    COMMAND_ICON: "usr/share/icons/hicolor/scalable/apps/ai-linux-os-command-center.svg",
     "desktop/plasma/layout.js": "usr/share/ai-linux-os/dusk/layout.js",
     WALLPAPER: "usr/share/ai-linux-os/dusk/Dusk.png",
     **{f"desktop/plasma/dusk-night/{name}": f"usr/share/plasma/desktoptheme/dusk-night/{name}"
@@ -90,6 +94,15 @@ def sources() -> tuple[dict[str, bytes], str]:
             or desk["Desktop Entry"]["Exec"] != desk_command
             or desk["Desktop Entry"]["Icon"] != entry["Icon"]):
         raise ValueError("Agent Desk launchers do not match Workbench")
+    compact = configparser.ConfigParser(interpolation=None)
+    compact.read_string(files[COMMAND_ENTRY].decode())
+    command = compact["Desktop Entry"]
+    if (compact.sections() != ["Desktop Entry"] or command.get("Type") != "Application"
+            or command.get("Exec") != "/usr/bin/ai-linux-os --open-command-center"
+            or command.get("TryExec") != "/usr/bin/ai-linux-os"
+            or command.get("Icon") != "ai-linux-os-command-center"
+            or command.get("Terminal") != "false" or "DBusActivatable" in command):
+        raise ValueError("Command Center launcher does not match Workbench")
     if not files["desktop/plasma/layout.js"].rstrip().endswith(b'})("preview");'):
         raise ValueError("Dusk must default to preview")
     recipe = files["Containerfile"].decode()
@@ -130,7 +143,7 @@ def smoke(context: Path) -> None:
     cmd = [sys.executable, "-B", "-Es", "-m", "aios"]
     def run(*args: str) -> str:
         return subprocess.check_output(cmd + list(args), cwd=payload, text=True, timeout=20)
-    if not {"--open", "--open-agent-desk"} <= set(run("--help").split()):
+    if not {"--open", "--open-agent-desk", "--open-command-center"} <= set(run("--help").split()):
         raise ValueError("missing CLI browser option")
     state = json.loads(run("--state-dir", str(context / "test-state"), "status"))
     if not {"version", "agent", "usage", "routines"} <= state.keys():

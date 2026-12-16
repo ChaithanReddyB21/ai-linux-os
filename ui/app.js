@@ -5,6 +5,7 @@ const nav = Array.from(document.querySelectorAll('nav a'));
 const view = byId('view');
 const routes = {
   'command': ['Command Center', 'Local Workbench', renderCommand],
+  'compact': ['Today', '', renderCompact],
   'today': ['Today', '', renderToday],
   'routines': ['Routines', 'Recurring reminders on this PC', renderRoutines],
   'usage': ['Usage', 'Local API ledger · All recorded calls', renderUsage],
@@ -93,7 +94,7 @@ async function submitCommand(command, success, focusId, form) {
   let failure;
   try {
     const response = await fetch('/api/command', {
-      method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error',
+      method: 'POST', mode: 'same-origin', referrerPolicy: 'same-origin', cache: 'no-store', redirect: 'error',
       signal: controller.signal,
       headers: {'Content-Type': 'application/json', 'X-AIOS-CSRF': snapshot.command_token},
       body: JSON.stringify(command),
@@ -235,12 +236,12 @@ function commandMetric(hash, label, value) {
   item.href = '#' + hash;
   return item;
 }
-function renderCommand() {
+function overview() {
   const items = records('today');
   const schedules = records('routines');
   const pending = items?.filter(row => !row.done);
   const remaining = schedules?.filter(row => !row.paused);
-  const next = remaining?.filter(row => Number.isFinite(Date.parse(row.next_at)))
+  const next = remaining?.filter(row => typeof row.next_at === 'string' && Number.isFinite(Date.parse(row.next_at)))
     .sort((a, b) => Date.parse(a.next_at) - Date.parse(b.next_at) || a.id - b.id)[0];
   const agent = snapshot.agent;
   const connected = agent?.connected === true;
@@ -253,9 +254,52 @@ function renderCommand() {
   const review = unknown === missing ? 'Ledger unavailable' :
     showReview ? unknown + (u.unknown_calls === 1 ? ' call to reconcile' : ' calls to reconcile') :
     'No unknown API outcomes';
+  return {items, schedules, pending, remaining, next, connected, agentLabel, u, unknown, showReview, review};
+}
+
+function compactTask(item) {
+  const complete = action('Complete', item, 'task-' + item.id, id =>
+    submitCommand({command:'complete-today',id:item.id,done:true}, 'Task completed.', id));
+  const detail = tag('small','',dateLabel(item.scheduled_at) + ' · Task ' + number(item.id));
+  if (complete) {
+    detail.id = 'task-detail-' + item.id;
+    complete.setAttribute('aria-describedby',detail.id);
+    complete.title = 'Mark complete';
+    complete.replaceChildren(icon('open-task'), icon('check'));
+  }
+  return tag('li','',complete,tag('div','',tag('h3','',item.title),detail));
+}
+function renderCompact() {
+  const {items, schedules, pending, remaining, next, agentLabel, unknown, showReview, u} = overview();
+  const rows = pending?.slice(0,4) || [];
+  const all = routeLink('today','All tasks');
+  const tasks = tag('section','compact-tasks',
+    tag('div','compact-head',tag('h2','',pending ? number(pending.length) + ' open' : 'Tasks'), all),
+    items ? (writable() ? taskForm : readOnly()) : null,
+    rows.length ? tag('ul','',...rows.map(compactTask)) :
+      tag('p','compact-empty',items ? 'No open tasks.' : 'Task list unavailable.'),
+    pending?.length > rows.length ? tag('small','', 'Showing the first ' + number(rows.length) + ' open tasks.') : null);
+  const reminder = tag('a','compact-reminder',
+    tag('div','compact-head',tag('h2','',icon('loop'),'Next reminder'),icon('chevron')),
+    tag('h3','',next ? next.title : remaining?.length ? 'Next time unavailable' :
+      schedules ? 'Nothing scheduled' : 'Schedule unavailable'),
+    next ? tag('p','',dateLabel(next.next_at)) : null,
+    icon('twilight'));
+  reminder.href = '#routines';
+  const ledger = unknown === missing ? 'Ledger unavailable' :
+    showReview ? unknown + (u.unknown_calls === 1 ? ' unconfirmed call' : ' unconfirmed calls') :
+    bool(u.api_enabled, 'API on', 'API off') + ' · ' + money(u.spent_micros);
+  const details = tag('div','compact-details',reminder,
+    link('agent-desk','desk','Agent Desk',agentLabel),
+    link('usage',showReview ? 'warning' : 'chart','Usage',ledger));
+  return tag('div','compact-grid',tasks,details);
+}
+
+function renderCommand() {
+  const {items, schedules, pending, remaining, next, connected, agentLabel, u, unknown, showReview, review} = overview();
   const now = checked || new Date();
   const date = now.toLocaleDateString(undefined,
-    {weekday:'long',day:'numeric',month:'long'});
+    {weekday:'long',day:'numeric',month:'long',timeZone:'Asia/Kolkata'});
   const summary = tag('section','command-hero',
     tag('div','command-hero-copy',tag('p','command-kicker',date),
       tag('h2','','Today at a glance'),
@@ -264,7 +308,7 @@ function renderCommand() {
     tag('div','command-metrics',
       commandMetric('today','Open tasks',pending ? number(pending.length) : missing),
       commandMetric('routines','Active reminders',remaining ? number(remaining.length) : missing),
-      commandMetric('usage','API outcomes to review',unknown)));
+      commandMetric('usage','Unconfirmed API calls',unknown)));
   const first = pending?.slice(0, 4) ?? [];
   const tasks = tag('section','command-card command-tasks',
     commandHeader('calendar','Tasks',routeLink('today','See all')),
@@ -385,7 +429,7 @@ function render() {
   byId('subtitle').textContent = subtitle || (checked || new Date()).toLocaleDateString('en-GB',
     {weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Kolkata'});
   byId('scene').toggleAttribute('hidden',page !== 'today');
-  document.title = title + ' · Dusk';
+  document.title = page === 'compact' ? 'Today · Dusk compact' : title + ' · Dusk';
   byId('build').textContent = snapshot ? 'Version ' + text(snapshot.version, 'unknown') : 'Local Workbench';
   view.replaceChildren(issue ? empty('Local status unavailable',issue) : snapshot ? draw() :
     tag('p','','Reading local status…'));
@@ -417,6 +461,7 @@ async function refresh() {
     issue = location.protocol === 'file:' ? 'Open the local address printed by python -m aios instead of the HTML file.' :
       error instanceof SyntaxError || error.message === 'format' ? 'The service returned an unexpected response. Try Refresh.' :
       error.name === 'AbortError' ? 'The request timed out. Check the local service and try Refresh.' :
+      location.hash === '#compact' ? 'If the session expired, reopen Command Center and check your list before retrying.' :
       'Make sure the Workbench service is running, then select Refresh.';
     byId('signal').dataset.state = 'failed';
     byId('status').textContent = 'Local status unavailable';
@@ -438,6 +483,15 @@ document.querySelector('.skip').addEventListener('click',event=>{
   event.preventDefault();
   byId('content').focus();
 });
+window.addEventListener('keydown',event=>{
+  if (location.hash !== '#compact' || event.key !== 'Escape' || event.defaultPrevented ||
+      event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
+      event.shiftKey || loading || document.querySelector('dialog[open]')) return;
+  event.preventDefault();
+  // Never discard an unsent title or close a browser window.
+  if (taskForm.elements.namedItem('title').value) byId('heading').focus();
+  else location.hash = 'command';
+});
 window.addEventListener('hashchange',()=>{
   if (!loading && !requiresRefresh) feedback();
   render();
@@ -445,4 +499,9 @@ window.addEventListener('hashchange',()=>{
   window.scrollTo(0,0);
 });
 render();
-refresh();
+refresh().then(()=>{
+  // On direct launch only. Do not steal focus from a control the user reached while loading.
+  if (location.hash === '#compact' && document.activeElement === document.body) {
+    (byId('task-title') || byId('heading')).focus({preventScroll:true});
+  }
+});
