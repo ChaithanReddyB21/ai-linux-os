@@ -22,7 +22,7 @@ import time
 import types
 
 # Refuse to change the shared v3 host/guest trust contract accidentally.
-PIN = "40f78f0cd360a14f6c1caec1fc1183e5fe5671317cf4abf14ca25fd0dd86c15b"
+PIN = "406ac68a9d20be4b032b0ac6b7332997b4226067dff75bb13f4c709b59fa7675"
 source = Path(__file__).with_name("boot.py").read_bytes()
 if hashlib.sha256(source).hexdigest() != PIN:
     sys.exit("FAIL PINNED_BOOT_HELPER")

@@ -28,6 +28,8 @@ class OfflineBootTests(unittest.TestCase):
 
     def test_supplemental_startup_console_diagnostics(self):
         self.run_fixture("test_dusk_boot_console.py")
+        self.run_fixture("test_dusk_boot_console_integration.py")
+        self.run_fixture("test_dusk_boot_console_transport.py")
 
     def test_routine_pair_with_simulated_vm(self):
         if os.geteuid() == 0:
