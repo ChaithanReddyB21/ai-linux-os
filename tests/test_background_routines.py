@@ -22,14 +22,15 @@ from aios.service import LocalService
 def timer(enable="disabled", active="inactive", **overrides):
     fields = {"LoadState": "loaded", "FragmentPath": "/usr/lib/systemd/user/dusk-routine.timer",
               "DropInPaths": "", "Unit": "dusk-routine.service", "UnitFileState": enable,
-              "ActiveState": active}
+              "ActiveState": active, "SubState": "waiting" if active == "active" else "dead"}
     fields.update(overrides)
     return "".join(f"{k}={v}\n" for k, v in fields.items()).encode()
 
 
 def service(**overrides):
     fields = {"LoadState": "loaded","FragmentPath": "/usr/lib/systemd/user/dusk-routine.service",
-              "DropInPaths": "", "Type": "oneshot", "Restart": "no"}
+              "DropInPaths": "", "Type": "oneshot", "Restart": "no",
+              "TriggeredBy": "dusk-routine.timer", "Result": "success", "ActiveState": "inactive"}
     fields.update(overrides)
     return "".join(f"{k}={v}\n" for k,v in fields.items()).encode()
 
@@ -147,6 +148,41 @@ class BackgroundRoutinesTest(unittest.TestCase):
                 self.replies = [timer(enable, active)]
                 self.unavailable()
         self.assertNotIn(bg._CONDITION_QUERY, self.commands)
+
+    def test_active_elapsed_unknown_or_missing_substate_is_not_on(self):
+        self.consent()
+        for substate in ("elapsed", "dead", "unknown", "", "WAITING", None):
+            with self.subTest(substate=substate):
+                raw = timer("enabled", "active", SubState=substate)
+                if substate is None:
+                    raw = raw.replace(b"SubState=None\n", b"")
+                self.replies = [raw]
+                self.unavailable()
+        self.assertEqual(self.commands, [bg._TIMER_QUERY] * 6)
+
+    def test_failed_or_wrongly_triggered_service_is_not_on(self):
+        self.consent()
+        for invalid in ({"TriggeredBy": ""}, {"TriggeredBy": "other.timer"},
+                        {"TriggeredBy": "dusk-routine.timer other.timer"},
+                        {"Result": "exit-code"}, {"Result": "timeout"},
+                        {"ActiveState": "failed"}, {"ActiveState": "deactivating"}):
+            with self.subTest(invalid=invalid):
+                self.replies = [timer("enabled", "active"), service(**invalid)]
+                self.unavailable()
+        self.assertNotIn(bg._CONDITION_QUERY, self.commands)
+
+    def test_running_timer_with_activating_oneshot_is_on(self):
+        self.consent()
+        self.replies = [timer("enabled", "active", SubState="running"),
+                        service(ActiveState="activating"), conditions(self.state), session()]
+        self.assertEqual(self.result(), {"state": "on"})
+        self.assertEqual(len(self.commands), 4)
+
+    def test_off_requires_consistent_dead_timer(self):
+        self.replies = [timer(SubState="waiting")]
+        self.unavailable()
+        self.assertFalse(self.state.exists())
+        self.assertEqual(self.commands, [bg._TIMER_QUERY])
 
     def test_custom_state_or_alteration_in_timer_condition_cannot_show_on(self):
         self.consent()

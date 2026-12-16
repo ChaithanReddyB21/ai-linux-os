@@ -14,7 +14,8 @@ import time
 _MARKER = "background-routines.enabled"
 _TIMER = "dusk-routine.timer"
 _PROBE_BUDGET_SECONDS = 0.25
-_UNIT_PROPERTIES = ("LoadState", "FragmentPath", "DropInPaths", "Unit", "UnitFileState", "ActiveState")
+_UNIT_PROPERTIES = ("LoadState", "FragmentPath", "DropInPaths", "Unit", "UnitFileState",
+                    "ActiveState", "SubState")
 _TIMER_QUERY = (
     "/usr/bin/systemctl", "--user", "--no-pager", "--no-ask-password", "show", "--all",
     *("--property=" + key for key in _UNIT_PROPERTIES), _TIMER,
@@ -25,7 +26,8 @@ _CONDITION_QUERY = (
     "org.freedesktop.systemd1.Unit", "Conditions",
 )
 
-_SERVICE_FIELDS = ("LoadState", "FragmentPath", "DropInPaths", "Type", "Restart")
+_SERVICE_FIELDS = ("LoadState", "FragmentPath", "DropInPaths", "Type", "Restart",
+                   "TriggeredBy", "Result", "ActiveState")
 _SERVICE_QUERY = (
     "/usr/bin/systemctl", "--user", "--no-pager", "--no-ask-password", "show", "--all",
     *("--property=" + key for key in _SERVICE_FIELDS), "dusk-routine.service",
@@ -128,8 +130,12 @@ def _pinned_service_file() -> bool:
 def _service_loaded(env: dict[str, str], deadline: float) -> bool:
     fields = _fields(_query(_SERVICE_QUERY, env, deadline), _SERVICE_FIELDS)
     dropin = fields.pop("DropInPaths")
+    # A healthy oneshot is inactive between ticks and activating during a tick.
+    if fields.pop("ActiveState") not in ("inactive", "activating"):
+        return False
     if fields != {"LoadState": "loaded", "FragmentPath": str(_SERVICE_FILE),
-                  "Type": "oneshot", "Restart": "no"}:
+                  "Type": "oneshot", "Restart": "no", "TriggeredBy": _TIMER,
+                  "Result": "success"}:
         return False
     # Fedora's stock override only sets TimeoutStopFailureMode=abort. Never
     # read a path reported by the manager other than this exact package file.
@@ -193,9 +199,12 @@ def background_routines_status(state_dir: Path, *, expected_state_dir: Path | No
         env = _bus_environment(uid)
         unit = _timer_fields(_query(_TIMER_QUERY, env, deadline))
         current = unit["UnitFileState"], unit["ActiveState"]
-        if not consent and current == ("disabled", "inactive"):
+        if not consent and current == ("disabled", "inactive") and unit["SubState"] == "dead":
             status = "off"
-        elif (consent and current == ("enabled", "active") and _pinned_service_file()
+        # systemd also calls an elapsed timer "active". Match the installed
+        # timer probe: only a waiting or running timer can qualify as On.
+        elif (consent and current == ("enabled", "active")
+              and unit["SubState"] in ("waiting", "running") and _pinned_service_file()
               and _service_loaded(env, deadline)
               and _timer_matches_state(_query(_CONDITION_QUERY, env, deadline), state)
               and _active_local_session(session_id, uid, env, deadline)

@@ -227,7 +227,8 @@ function backgroundRoutinesCard(report) {
     tag('p','',tag('strong','', 'Status: ' + label)),
     tag('p','','Needs an active Linux login and does not wake this PC.'),
     state === 'on' ? tag('p','','Dusk can check routines while Workbench is closed.') :
-      label === 'Unavailable' ? tag('p','','Workbench could not verify background scheduling.') : null));
+      state === 'off' ? tag('p','','Keep Workbench running to check reminders. Saving a routine does not turn on background checks.') :
+      tag('p','','Workbench could not verify background checks. Keep it running for reminders, then select Refresh to check again.')));
 }
 function renderToday() {
   const items = records('today');
@@ -277,7 +278,9 @@ function renderRoutines() {
   if (!rows) return empty('Routines unavailable','The local service did not provide a valid schedule.');
   const content = rows.length ? tag('ul','panel',...rows.map(routineRow)) :
     empty('No routines scheduled','Choose the days and time for your first reminder.','loop');
-  return tag('div','schedule', writable() ? group('New routine', routineForm) : readOnly(),
+  return tag('div','schedule', tag('div','stack',
+    backgroundRoutinesCard(snapshot.background_routines),
+    writable() ? group('New routine', routineForm) : readOnly()),
     group('Schedule', content, number(rows.length)));
 }
 function renderUsage() {
