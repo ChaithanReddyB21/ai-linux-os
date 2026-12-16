@@ -1,9 +1,10 @@
 """Status-only tests. No session bus or actual systemd command is used."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import errno
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -11,12 +12,14 @@ from pathlib import Path
 import stat
 import subprocess
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from aios import background_routines as bg
 from aios.service import LocalService
+from aios.workbench import make_server
 
 
 def timer(enable="disabled", active="inactive", **overrides):
@@ -295,6 +298,71 @@ class BackgroundRoutinesTest(unittest.TestCase):
             self.unavailable()
         self.bus.assert_not_called()
         self.runner.assert_not_called()
+
+    def test_workbench_get_follows_manager_without_cache_or_activation(self):
+        # Use the normal state resolver and real status provider on one server.
+        # Only this test's private directory and the manager fixtures change.
+        state_env = patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root)})
+        state_env.start()
+        self.addCleanup(state_env.stop)
+        ui = self.root / "ui"
+        ui.mkdir()
+        state = self.root / "ai-linux-os"
+        marker = state / bg._MARKER
+        with patch("aios.service._available", side_effect=lambda key: key == "routines"):
+            app = LocalService(state)
+        with make_server(ui, app.project_status, command=app.command,
+                         background_status=app.background_routines_status) as server:
+            thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
+            thread.start()
+            try:
+                def get(host=None):
+                    with closing(http.client.HTTPConnection(
+                            "127.0.0.1", server.server_port, timeout=3)) as client:
+                        client.request("GET", "/api/status", headers={"Host": host} if host else {})
+                        response = client.getresponse()
+                        self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                        return response.status, response.read()
+
+                login = ("/usr/bin/loginctl", "--no-pager", "--all", "show-session", "c42",
+                         *("--property=" + key for key in bg._SESSION_FIELDS))
+                queries = [bg._TIMER_QUERY, bg._SERVICE_QUERY, bg._CONDITION_QUERY, login]
+
+                def check(expected, *snapshots):
+                    self.replies = list(snapshots)
+                    self.commands.clear()
+                    code, body = get()
+                    self.assertEqual(code, 200)
+                    data = json.loads(body)
+                    self.assertEqual(data["background_routines"], {"state": expected})
+                    self.assertEqual(data["today"], [])
+                    self.assertNotIn(str(state).encode(), body)
+                    self.assertEqual(self.commands, queries[:len(snapshots)])
+                    self.assertEqual(self.replies, [])
+
+                self.assertEqual(get("invalid.example")[0], 403)
+                self.runner.assert_not_called()
+                waiting = timer("enabled", "active")
+                check("off", timer())
+                check("unavailable", waiting)  # No opt-in.
+                self.assertFalse(marker.exists())
+                marker.touch(mode=0o600)
+                check("on", waiting, service(), conditions(state), session())
+                check("unavailable", timer("enabled", "active", SubState="elapsed"))
+                check("unavailable", waiting, service(Result="exit-code"))
+                check("unavailable", waiting, service(), conditions(state), session(Remote="yes"))
+                check("unavailable", subprocess.TimeoutExpired("systemctl", 0.25))
+                check("on", waiting, service(), conditions(state), session())
+                with patch.dict(os.environ, {"XDG_STATE_HOME": str(ui)}):
+                    check("unavailable")  # Nondefault store: no manager probe.
+                marker.unlink()
+                check("unavailable", waiting)
+                check("off", timer())
+                self.assertFalse(marker.exists())
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+                self.assertFalse(thread.is_alive())
 
     def test_local_service_method_is_not_project_status(self):
         # Optional feature stores are not initialized for this status-only smoke test.
