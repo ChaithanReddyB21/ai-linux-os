@@ -185,9 +185,9 @@ class Offline(unittest.TestCase):
         reject=f"DUSK-PROBE:{NONCE}:REJECT".encode()
         for phase,reason,count,label in [
             ("USER_MANAGER","USER_BUS",11,"USER_MANAGER"),("TIMER_ADMISSION","INSTALLED_UNIT_SHAPE",12,"ADMISSION_UNIT_SHAPE"),
-            ("SEED","SEED_STATE",13,"SEED"),("FIRST_AUDIT","FIRST_TIMER_POST",14,"FIRST_EPOCH"),
-            ("ENABLE","TIMER_LINK_TRIGGERED_BY",14,"FIRST_EPOCH"),
-            ("ENABLE","TIMED_UNIT_FAILED",14,"FIRST_EPOCH"),
+            ("SEED","SEED_STATE",13,"SEED"),("FIRST_AUDIT","FIRST_TIMER_POST",14,"FIRST_EPOCH_SQLITE_ROWS"),
+            ("ENABLE","TIMER_LINK_TRIGGERED_BY",14,"FIRST_EPOCH_LINK_TRIGGERED_BY"),
+            ("ENABLE","TIMED_UNIT_FAILED",14,"FIRST_EPOCH_LINK_STATE"),
             ("SECOND_EPOCH","TIMER_EDGE_MISSING",15,"SECOND_EPOCH"),
             ("CLEANUP","CLEAN_SQLITE_STATE",13,"CLEANUP_DATABASE"),
             ("FINAL_IDENTITY","SAME_MANAGER_ENFORCING",17,"CLEANUP_IDENTITY"),
@@ -241,6 +241,67 @@ class Offline(unittest.TestCase):
         for ordinary in (prefix, prefix+reject, prefix+diag+b"INPUT_UNAVAILABLE\n"+reject):
             with self.assertRaisesRegex(a.Rejected,"^ADMISSION$"):
                 a.markers(ordinary,NONCE)
+
+    def test_first_epoch_requires_seeded_prefix_and_terminal_rejection(self):
+        guest=self.pinned_guest()
+        stages=self.markers()
+        prefix=b"\n".join(stages[:14])+b"\n"
+        reject=f"DUSK-PROBE:{NONCE}:REJECT\n".encode()
+        cases=(
+            ("CONSENT", "INPUT_UNAVAILABLE", "CONSENT_IO"),
+            ("CONSENT", "REALTIME_STEPPED", "CLOCK"),
+            ("ENABLE", "QUERY_FAILED", "ENABLE_QUERY_FAILED"),
+            ("ENABLE", "QUERY_TIMEOUT", "ENABLE_QUERY_TIMEOUT"),
+            ("ENABLE", "INPUT_UNAVAILABLE", "ENABLE_IO"),
+            ("ENABLE", "TIMED_UNIT_FAILED", "LINK_STATE"),
+            ("ENABLE", "TIMER_LINK_TARGET", "LINK_TARGET"),
+            ("ENABLE", "TIMER_LINK_TRIGGERED_BY", "LINK_TRIGGERED_BY"),
+            ("ENABLE", "TIMER_LINK_TYPE", "LINK_TYPE"),
+            ("ENABLE", "TIMER_LINK_RESTART", "LINK_RESTART"),
+            ("ENABLE", "TIMER_OWNS_SERVICE", "LINK_SHAPE"),
+            ("ENABLE", "SYSTEMD_PROPERTIES", "LINK_SHAPE"),
+            ("FIRST_EPOCH", "QUERY_FAILED", "WAIT_QUERY_FAILED"),
+            ("FIRST_EPOCH", "QUERY_TIMEOUT", "WAIT_QUERY_TIMEOUT"),
+            ("FIRST_EPOCH", "SYSTEMD_PROPERTIES", "WAIT_SHAPE"),
+            ("FIRST_EPOCH", "TYPED_SYSTEMD_PROPERTIES", "WAIT_SHAPE"),
+            ("FIRST_EPOCH", "INPUT_UNAVAILABLE", "WAIT_IO"),
+            ("FIRST_EPOCH", "TIMER_EDGE_MISSING", "EDGE_MISSING"),
+            ("FIRST_EPOCH", "SERVICE_EXIT_MISSING", "SERVICE_EXIT_MISSING"),
+            ("FIRST_EPOCH", "TIMED_UNIT_FAILED", "SERVICE_FAILED"),
+            ("FIRST_EPOCH", "WORKBENCH_ACTIVE", "WORKBENCH_OPEN"),
+            ("FIRST_EPOCH", "REALTIME_STEPPED", "CLOCK"),
+            ("FIRST_AUDIT", "SQLITE_INTEGRITY", "SQLITE_INTEGRITY"),
+            ("FIRST_AUDIT", "FIRST_TIMER_POST", "SQLITE_ROWS"),
+            ("FIRST_AUDIT", "UNCLASSIFIED", "AUDIT_ERROR"),
+        )
+        self.assertEqual(a.FIRST_DETAIL,{(p,r):"FIRST_EPOCH_"+v for p,r,v in cases})
+        for phase,reason,suffix in cases:
+            with self.subTest(phase=phase,reason=reason):
+                output=io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    guest.emit_diagnostic(NONCE,phase,guest.Blocked(reason))
+                row=output.getvalue().encode("ascii")
+                self.assertEqual(row,f"DUSK-TIMER-DIAG:{NONCE}:{phase}:{reason}\n".encode())
+                exact=prefix+row+reject
+                label="FIRST_EPOCH_"+suffix
+                self.assertIn(label,a.LABELS)
+                for valid in (exact,exact.replace(b"\n",b"\r\n")):
+                    with self.assertRaisesRegex(a.Rejected,"^"+label+"$"):
+                        a.markers(valid,NONCE)
+                for invalid in (prefix+row, exact[:-1], prefix+row+row+reject,
+                                exact+reject, exact+stages[-1]+b"\n", exact+b"tail",
+                                exact.replace(stages[13]+b"\n",b""),
+                                prefix+stages[14]+b"\n"+row+reject,
+                                exact.replace(row,row.replace(NONCE.encode(),b"b"*32)),
+                                exact.replace(reject,reject.replace(NONCE.encode(),b"c"*32)),
+                                exact.replace(row,row[:-1]+b":PRIVATE\n")):
+                    with self.assertRaisesRegex(a.Rejected,"^(SERIAL_PROBE|FIRST_EPOCH)$"):
+                        a.markers(invalid,NONCE)
+        for pair in ("CONSENT:QUERY_FAILED","ENABLE:FIRST_TIMER_POST",
+                     "FIRST_EPOCH:TIMER_LINK_TARGET","FIRST_AUDIT:TIMED_UNIT_FAILED"):
+            misplaced=f"DUSK-TIMER-DIAG:{NONCE}:{pair}\n".encode()
+            with self.assertRaisesRegex(a.Rejected,"^FIRST_EPOCH$"):
+                a.markers(prefix+misplaced+reject,NONCE)
 
     def test_cleanup_detail_is_terminal_bounded_and_failure_only(self):
         guest=self.pinned_guest()

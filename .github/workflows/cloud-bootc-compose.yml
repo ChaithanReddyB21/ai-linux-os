@@ -121,13 +121,13 @@ jobs:
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=TIMER_HELPERS_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_overlay.py" > "$work/timer_overlay.py"
-          echo '1266927019e69cb7ee00f44190494e516dff2b3807939c31e2c13956698aa8c0  ../timer_overlay.py' | sha256sum --check --status
+          echo 'f1b7977945da79773aa0664e6e8862a988cb7543d8af81d0f9afe6f8b3273447  ../timer_overlay.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_login_ready.py.in" > "$work/timer_login_ready.py.in"
           echo 'eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  ../timer_login_ready.py.in' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/guest_timer_probe.py" > "$work/guest_timer_probe.py"
           echo 'd33d281c93f0187786c811355d29c6703b655ccc7f8842ccd2828fe4d669c6e6  ../guest_timer_probe.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_timer_overlay.py" > "$work/test_timer_overlay.py"
-          echo 'e95f68045b7205798db5a7a40074b203f06084f6cbbabcdfabd58affd846663c  ../test_timer_overlay.py' | sha256sum --check --status
+          echo '756114d642d86458d696c322e7c69979827acfbf7297da7001bd20f53374481a  ../test_timer_overlay.py' | sha256sum --check --status
           gate=TIMER_PAYLOAD_PREFLIGHT
           shape=$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -I -B "$work/timer_overlay.py" --preflight 3>&-)
           [[ "$shape" =~ ^PASS[[:space:]]STATIC_TIMER_OVERLAY[[:space:]]([1-9][0-9]{0,4})[[:space:]]NO_VM$ ]]
@@ -618,13 +618,13 @@ jobs:
           [[ -f "$work/plasma.py" && ! -L "$work/plasma.py" && -O "$work/plasma.py" ]]
           echo "6e0d0318d9507daa9285c8ead03e6f0d9bad2b5643b14526a663521e98fe34f2  $work/plasma.py" | sha256sum --check --status
           [[ -f "$work/timer_overlay.py" && ! -L "$work/timer_overlay.py" && -O "$work/timer_overlay.py" ]]
-          echo "1266927019e69cb7ee00f44190494e516dff2b3807939c31e2c13956698aa8c0  $work/timer_overlay.py" | sha256sum --check --status
+          echo "f1b7977945da79773aa0664e6e8862a988cb7543d8af81d0f9afe6f8b3273447  $work/timer_overlay.py" | sha256sum --check --status
           [[ -f "$work/timer_login_ready.py.in" && ! -L "$work/timer_login_ready.py.in" && -O "$work/timer_login_ready.py.in" ]]
           echo "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  $work/timer_login_ready.py.in" | sha256sum --check --status
           [[ -f "$work/guest_timer_probe.py" && ! -L "$work/guest_timer_probe.py" && -O "$work/guest_timer_probe.py" ]]
           echo "d33d281c93f0187786c811355d29c6703b655ccc7f8842ccd2828fe4d669c6e6  $work/guest_timer_probe.py" | sha256sum --check --status
           [[ -f "$work/test_timer_overlay.py" && ! -L "$work/test_timer_overlay.py" && -O "$work/test_timer_overlay.py" ]]
-          echo "e95f68045b7205798db5a7a40074b203f06084f6cbbabcdfabd58affd846663c  $work/test_timer_overlay.py" | sha256sum --check --status
+          echo "756114d642d86458d696c322e7c69979827acfbf7297da7001bd20f53374481a  $work/test_timer_overlay.py" | sha256sum --check --status
           home=$(mktemp -d "$work/timer-home.XXXXXXXX")
           receipt=$(mktemp "$home/receipt.XXXXXXXX")
           gate=DUSK_TIMER_VM
@@ -650,6 +650,17 @@ jobs:
                    b'ADMISSION_UNIT_LINK_TYPE', b'ADMISSION_UNIT_LINK_RESTART',
                    b'ADMISSION_TYPED_SHAPE', b'ADMISSION_DEFAULT_OFF', b'ADMISSION_WORKBENCH_OPEN',
                    b'ADMISSION_QUERY_FAILED', b'ADMISSION_QUERY_TIMEOUT',
+                   b'FIRST_EPOCH_CONSENT_IO', b'FIRST_EPOCH_CLOCK',
+                   b'FIRST_EPOCH_ENABLE_QUERY_FAILED', b'FIRST_EPOCH_ENABLE_QUERY_TIMEOUT',
+                   b'FIRST_EPOCH_ENABLE_IO', b'FIRST_EPOCH_LINK_STATE',
+                   b'FIRST_EPOCH_LINK_TARGET', b'FIRST_EPOCH_LINK_TRIGGERED_BY',
+                   b'FIRST_EPOCH_LINK_TYPE', b'FIRST_EPOCH_LINK_RESTART',
+                   b'FIRST_EPOCH_LINK_SHAPE', b'FIRST_EPOCH_WAIT_QUERY_FAILED',
+                   b'FIRST_EPOCH_WAIT_QUERY_TIMEOUT', b'FIRST_EPOCH_WAIT_SHAPE',
+                   b'FIRST_EPOCH_WAIT_IO', b'FIRST_EPOCH_EDGE_MISSING',
+                   b'FIRST_EPOCH_SERVICE_EXIT_MISSING', b'FIRST_EPOCH_SERVICE_FAILED',
+                   b'FIRST_EPOCH_WORKBENCH_OPEN', b'FIRST_EPOCH_SQLITE_INTEGRITY',
+                   b'FIRST_EPOCH_SQLITE_ROWS', b'FIRST_EPOCH_AUDIT_ERROR',
                    b'CLEANUP_REVOKE', b'CLEANUP_DISABLE', b'CLEANUP_STOP',
                    b'CLEANUP_TIMER_STATE', b'CLEANUP_SERVICE_STATE', b'CLEANUP_STAMP_SHAPE',
                    b'CLEANUP_STAMP_COMMAND', b'CLEANUP_STAMP_REMAINS', b'CLEANUP_EXTRA_STATE',

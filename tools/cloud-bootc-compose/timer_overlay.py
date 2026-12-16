@@ -52,6 +52,36 @@ ADMISSION_DETAIL = {
     "QUERY_FAILED": "ADMISSION_QUERY_FAILED",
     "QUERY_TIMEOUT": "ADMISSION_QUERY_TIMEOUT",
 }
+# The same reason can identify different checks. ENABLE includes the live
+# link readback; query faults alone cannot identify which command failed.
+# SERVICE_FAILED means an invalid execution receipt, not necessarily a nonzero exit.
+FIRST_DETAIL = {
+    ("CONSENT", "INPUT_UNAVAILABLE"): "FIRST_EPOCH_CONSENT_IO",
+    ("CONSENT", "REALTIME_STEPPED"): "FIRST_EPOCH_CLOCK",
+    ("ENABLE", "QUERY_FAILED"): "FIRST_EPOCH_ENABLE_QUERY_FAILED",
+    ("ENABLE", "QUERY_TIMEOUT"): "FIRST_EPOCH_ENABLE_QUERY_TIMEOUT",
+    ("ENABLE", "INPUT_UNAVAILABLE"): "FIRST_EPOCH_ENABLE_IO",
+    ("ENABLE", "TIMED_UNIT_FAILED"): "FIRST_EPOCH_LINK_STATE",
+    ("ENABLE", "TIMER_LINK_TARGET"): "FIRST_EPOCH_LINK_TARGET",
+    ("ENABLE", "TIMER_LINK_TRIGGERED_BY"): "FIRST_EPOCH_LINK_TRIGGERED_BY",
+    ("ENABLE", "TIMER_LINK_TYPE"): "FIRST_EPOCH_LINK_TYPE",
+    ("ENABLE", "TIMER_LINK_RESTART"): "FIRST_EPOCH_LINK_RESTART",
+    ("ENABLE", "TIMER_OWNS_SERVICE"): "FIRST_EPOCH_LINK_SHAPE",
+    ("ENABLE", "SYSTEMD_PROPERTIES"): "FIRST_EPOCH_LINK_SHAPE",
+    ("FIRST_EPOCH", "QUERY_FAILED"): "FIRST_EPOCH_WAIT_QUERY_FAILED",
+    ("FIRST_EPOCH", "QUERY_TIMEOUT"): "FIRST_EPOCH_WAIT_QUERY_TIMEOUT",
+    ("FIRST_EPOCH", "SYSTEMD_PROPERTIES"): "FIRST_EPOCH_WAIT_SHAPE",
+    ("FIRST_EPOCH", "TYPED_SYSTEMD_PROPERTIES"): "FIRST_EPOCH_WAIT_SHAPE",
+    ("FIRST_EPOCH", "INPUT_UNAVAILABLE"): "FIRST_EPOCH_WAIT_IO",
+    ("FIRST_EPOCH", "TIMER_EDGE_MISSING"): "FIRST_EPOCH_EDGE_MISSING",
+    ("FIRST_EPOCH", "SERVICE_EXIT_MISSING"): "FIRST_EPOCH_SERVICE_EXIT_MISSING",
+    ("FIRST_EPOCH", "TIMED_UNIT_FAILED"): "FIRST_EPOCH_SERVICE_FAILED",
+    ("FIRST_EPOCH", "WORKBENCH_ACTIVE"): "FIRST_EPOCH_WORKBENCH_OPEN",
+    ("FIRST_EPOCH", "REALTIME_STEPPED"): "FIRST_EPOCH_CLOCK",
+    ("FIRST_AUDIT", "SQLITE_INTEGRITY"): "FIRST_EPOCH_SQLITE_INTEGRITY",
+    ("FIRST_AUDIT", "FIRST_TIMER_POST"): "FIRST_EPOCH_SQLITE_ROWS",
+    ("FIRST_AUDIT", "UNCLASSIFIED"): "FIRST_EPOCH_AUDIT_ERROR",
+}
 CLEANUP_DETAIL = {
     "CLEAN_REVOKE": "CLEANUP_REVOKE",
     # Both stopping the timer and removing its enable link are deactivation.
@@ -74,7 +104,8 @@ CLEANUP_DETAIL = {
 LABELS = frozenset(("HOST", "BOOT_SETUP", "WATCHER", "USER_MANAGER", "ADMISSION", "SEED",
                     "FIRST_EPOCH", "SECOND_EPOCH", "CLEANUP", "QMP", "DISK", "MALFORMED",
                     "SERIAL_SETUP", "SERIAL_WATCHER", "SERIAL_PROBE", "SERIAL_LIMIT", "SERIAL_READ")) \
-    | frozenset(ADMISSION_DETAIL.values()) | frozenset(CLEANUP_DETAIL.values()) | {"CLEANUP_IDENTITY"}
+    | frozenset(ADMISSION_DETAIL.values()) | frozenset(FIRST_DETAIL.values()) \
+    | frozenset(CLEANUP_DETAIL.values()) | {"CLEANUP_IDENTITY"}
 PREFIXES = (b"DUSKDESK:", b"DUSK-WATCH:", b"DUSK-PROBE:", b"DUSK-TIMER:", b"DUSK-TIMER-DIAG:")
 DIAG = {
     "LOGIN": "USER_MANAGER", "USER_MANAGER": "USER_MANAGER",
@@ -289,7 +320,9 @@ def transcript(data,nonce):
                 if m[1]==b"FINAL_IDENTITY" and i==probe_i+6 and m[2].decode("ascii") in REASONS:
                     return "CLEANUP_IDENTITY"
             if m and m[2].decode("ascii") in REASONS and DIAG.get(m[1].decode("ascii"))==phase:
-                # Only a complete, nonce-bound terminal rejection may refine admission.
+                # Refine only complete, nonce-bound terminal rejections.
+                if phase=="FIRST_EPOCH" and not tail:
+                    return FIRST_DETAIL.get((m[1].decode("ascii"),m[2].decode("ascii")),phase)
                 if m[1]==b"TIMER_ADMISSION" and not tail:
                     return ADMISSION_DETAIL.get(m[2].decode("ascii"),phase)
                 return phase
