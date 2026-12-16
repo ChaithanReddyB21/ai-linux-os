@@ -4,5 +4,6 @@
         "Name": "Dusk Night",
         "Description": "Indigo-charcoal Plasma surfaces with a soft lilac accent",
         "Version": "1.0"
-    }
+    },
+    "X-Plasma-API": "5.0"
 }

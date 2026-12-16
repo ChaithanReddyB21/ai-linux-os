@@ -6,3 +6,6 @@ enabled=false
 
 [ContrastEffect]
 enabled=false
+
+[AdaptiveTransparency]
+enabled=true

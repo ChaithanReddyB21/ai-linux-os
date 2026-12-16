@@ -19,10 +19,12 @@ class DuskStyleTests(unittest.TestCase):
         self.assertEqual({item.name for item in STYLE.iterdir()}, {"metadata.json", "colors", "plasmarc"})
         metadata = json.loads((STYLE / "metadata.json").read_text(encoding="utf-8"))
         self.assertEqual(metadata["KPlugin"]["Id"], STYLE.name)
+        self.assertEqual(metadata["X-Plasma-API"], "5.0")
         config = configparser.ConfigParser()
         config.read(STYLE / "plasmarc", encoding="utf-8")
         self.assertEqual(config["Settings"]["FallbackTheme"], "default")
         self.assertFalse(config["BlurBehindEffect"].getboolean("enabled"))
+        self.assertTrue(config["AdaptiveTransparency"].getboolean("enabled"))
 
     def test_source_colors_keep_text_legible(self):
         config = configparser.ConfigParser()
