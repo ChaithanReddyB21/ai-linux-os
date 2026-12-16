@@ -27,6 +27,28 @@ artwork as a fallback and requests no background blur. Switch to the
 previous Plasma Style to undo. Before using it as a default, verify the
 actual tray, launcher, clock and dock contrast over the wallpaper in a VM.
 
+## Try Dusk Glass instead (optional)
+
+Choose **Dusk Glass** under **System Settings → Plasma Style** when available.
+The style requests KDE's native blur behind panels. It does not turn desktop
+effects on globally, and it does not change the existing panel layout or
+wallpaper. It includes darker solid panel artwork for contexts where the
+glass effect is unavailable or the panel is set to opaque. Use **Dusk Night**
+to return to a style that does not request blur.
+
+The compact Command Center is a Firefox view. It uses static glass styling
+inside the page without live filters. It never shows the wallpaper or nearby
+windows through the browser. Native Plasma panel blur is separate.
+
+To check the Plasma style on a machine that already supports effects, compare
+the same panel and wallpaper region with the panel set to opaque and with
+translucency allowed. Use a fixture wallpaper with light and dark detail so
+you can tell blurred content from a plain tint. Also check an unsupported
+or effects-off session: the panels should remain solid and readable. The
+style being selected, or the compositor advertising blur, is not proof that
+the hardware is rendering it. Restore the previous style and opacity
+setting afterward.
+
 ## Pair Windward with graphite panels (optional)
 
 To soften the bright bar against Windward's night sky, open **System Settings**,
