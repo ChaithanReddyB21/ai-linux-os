@@ -11,6 +11,8 @@ COPY ai-linux-os /usr/bin/ai-linux-os
 COPY ai-linux-os.desktop /usr/share/applications/ai-linux-os.desktop
 COPY payload/ui/mark.svg /usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg
 COPY desktop/plasma/ai-linux-os-agent-desk.desktop /usr/share/applications/ai-linux-os-agent-desk.desktop
+COPY desktop/plasma/ai-linux-os-command-center.desktop /usr/share/applications/ai-linux-os-command-center.desktop
+COPY desktop/plasma/ai-linux-os-command-center.svg /usr/share/icons/hicolor/scalable/apps/ai-linux-os-command-center.svg
 COPY desktop/plasma/layout.js /usr/share/ai-linux-os/dusk/layout.js
 COPY desktop/plasma/Dusk.png /usr/share/ai-linux-os/dusk/Dusk.png
 COPY desktop/plasma/dusk-night/metadata.json /usr/share/plasma/desktoptheme/dusk-night/metadata.json
@@ -27,5 +29,6 @@ RUN chmod 0755 /usr/bin/ai-linux-os /usr/share/ai-linux-os /usr/share/ai-linux-o
     command -v xdg-open && command -v firefox && \
     test -s /usr/share/ai-linux-os/dusk/layout.js && test -s /usr/share/ai-linux-os/dusk/Dusk.png && \
     desktop-file-validate /usr/share/applications/ai-linux-os.desktop \
-        /usr/share/applications/ai-linux-os-agent-desk.desktop && \
+        /usr/share/applications/ai-linux-os-agent-desk.desktop \
+        /usr/share/applications/ai-linux-os-command-center.desktop && \
     bootc container lint

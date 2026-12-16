@@ -9,15 +9,20 @@ import re
 import secrets
 import sqlite3
 import stat
+import subprocess
 import sys
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable
+from time import monotonic
+from typing import TYPE_CHECKING, Callable
 from urllib.parse import urlsplit
 
 from . import __version__
+
+if TYPE_CHECKING:
+    from .service import LocalService
 
 Status = Callable[[], dict]
 Command = Callable[[dict], dict]
@@ -247,14 +252,99 @@ def _quiet_routine_tick(state_dir: Path) -> int:
     return 0
 
 
+_COMPACT_IDLE_SECONDS = 15 * 60
+
+
+def _private_compact_state(path: Path) -> bool:
+    """Only open this user's private stores; never follow redirected DB files."""
+    state = path.absolute()
+    if not _routine_state_path_matches(state, state.resolve()):
+        return False
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = state.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) & 0o077):
+        return False
+    for name in ("routines.sqlite3", "usage.sqlite3"):
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            try:
+                item = (state / (name + suffix)).lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(item.st_mode) or item.st_uid != os.geteuid()
+                    or item.st_nlink != 1 or stat.S_IMODE(item.st_mode) & 0o022):
+                return False
+    return True
+
+
+def _open_compact_browser(url: str) -> subprocess.Popen:
+    # Use the packaged browser directly. No shell, BROWSER templates or profile changes.
+    return subprocess.Popen(
+        ["/usr/bin/firefox", "--width", "980", "--height", "680", "--new-window", url],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def _serve_compact(ui: Path, service: LocalService) -> int:
+    """A short-lived Workbench view, not a second background routine runner."""
+    # Order the expiry decision after an in-flight operation. In particular, a
+    # successful completion spanning the old deadline must still allow refresh.
+    activity = threading.Lock()
+    last_use = None
+
+    def status() -> dict:
+        nonlocal last_use
+        with activity:
+            result = service.project_status()
+            last_use = monotonic()
+            return result
+
+    def command(data: dict) -> dict:
+        nonlocal last_use
+        with activity:
+            result = service.command(data)
+            last_use = monotonic()
+            return result
+
+    with make_server(ui, status, command=command if service.routines is not None else None) as server:
+        # Finish accepted requests (especially writes) before releasing the process.
+        server.daemon_threads = False
+        started = monotonic()
+        try:
+            browser = _open_compact_browser(f"http://127.0.0.1:{server.server_port}/#compact")
+        except OSError:
+            print("Could not launch Firefox for Dusk Command Center.", file=sys.stderr)
+            return 1
+        # Firefox may hand off to an existing window and exit successfully. Only
+        # a successful local status read or command extends the listener lifetime.
+        while True:
+            code = browser.poll()
+            with activity:
+                if last_use is None and code not in (None, 0):
+                    print("Firefox could not open Dusk Command Center.", file=sys.stderr)
+                    return 1
+                since = started if last_use is None else last_use
+                remaining = _COMPACT_IDLE_SECONDS - (monotonic() - since)
+                if remaining <= 0:
+                    if last_use is None:
+                        print("Dusk Command Center did not connect.", file=sys.stderr)
+                        return 1
+                    return 0
+                server.timeout = min(remaining, 1 if last_use is None else 30)
+            server.handle_request()
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="AI Linux OS local Workbench")
+    parser = argparse.ArgumentParser(description="AI Linux OS local Workbench", allow_abbrev=False)
     parser.add_argument("--state-dir", type=Path, default=default_state_dir())
     parser.add_argument("--port", type=int, default=0)
     launch = parser.add_mutually_exclusive_group()
     launch.add_argument("--open", action="store_true", help="Open Workbench in your local browser")
     launch.add_argument("--open-agent-desk", action="store_true",
                         help="Open the read-only Agent Desk view in your local browser")
+    launch.add_argument("--open-command-center", action="store_true",
+                        help="Open the compact Dusk task view in Firefox (Linux; 15 min idle timeout)")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("status")
     run_due = sub.add_parser("run-due")
@@ -271,6 +361,15 @@ def main() -> int:
     for command in ("pause-routine", "resume-routine", "skip-routine", "complete-today"):
         sub.add_parser(command).add_argument("id", type=int)
     args = parser.parse_args()
+    if args.open_command_center:
+        if sys.platform != "linux" or args.command or args.port:
+            parser.error("--open-command-center requires Linux, no command and an automatic port")
+        try:
+            args.state_dir = args.state_dir.absolute()
+            if not _private_compact_state(args.state_dir):
+                raise ValueError
+        except (OSError, RuntimeError, ValueError):
+            parser.exit(1, "Command Center requires a private local state directory.\n")
     if args.command == "run-due" and args.quiet:
         return _quiet_routine_tick(args.state_dir)
 
@@ -306,7 +405,18 @@ def main() -> int:
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return 0
     except STORE_ERRORS as exc:
+        if args.open_command_center:
+            parser.exit(1, "Command Center could not open its local state.\n")
         parser.exit(1, f"Workbench could not open its local state: {exc}\n")
+
+    ui = Path(__file__).resolve().parent.parent / "ui"
+    if args.open_command_center:
+        try:
+            return _serve_compact(ui, service)
+        except OSError:
+            parser.exit(1, "Command Center could not start its local view.\n")
+        except KeyboardInterrupt:
+            return 0
 
     stop = threading.Event()
 
@@ -319,7 +429,6 @@ def main() -> int:
                 pass
             stop.wait(30)
 
-    ui = Path(__file__).resolve().parent.parent / "ui"
     with make_server(ui, service.project_status, args.port, command=service.command if service.routines is not None else None) as server:
         thread = threading.Thread(target=tick_loop, name="routine-poll", daemon=True)
         thread.start()

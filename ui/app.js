@@ -4,6 +4,8 @@ const byId = id => document.getElementById(id);
 const nav = Array.from(document.querySelectorAll('nav a'));
 const view = byId('view');
 const routes = {
+  'command': ['Command Center', 'Local Workbench', renderCommand],
+  'compact': ['Today', '', renderCompact],
   'today': ['Today', '', renderToday],
   'routines': ['Routines', 'Recurring reminders on this PC', renderRoutines],
   'usage': ['Usage', 'Local API ledger · All recorded calls', renderUsage],
@@ -92,7 +94,7 @@ async function submitCommand(command, success, focusId, form) {
   let failure;
   try {
     const response = await fetch('/api/command', {
-      method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error',
+      method: 'POST', mode: 'same-origin', referrerPolicy: 'same-origin', cache: 'no-store', redirect: 'error',
       signal: controller.signal,
       headers: {'Content-Type': 'application/json', 'X-AIOS-CSRF': snapshot.command_token},
       body: JSON.stringify(command),
@@ -123,7 +125,9 @@ async function submitCommand(command, success, focusId, form) {
   feedback(success);
   await refresh();
   if (issue) feedback(success + ' Refresh to see the updated list.', true);
-  else if (document.activeElement === document.body) byId(focusId)?.focus();
+  else if (document.activeElement === document.body) {
+    (byId(focusId) || byId('task-title') || byId('heading')).focus();
+  }
 }
 
 for (const form of [taskForm, routineForm]) {
@@ -218,6 +222,122 @@ function records(key) {
         typeof item[key === 'today' ? 'done' : 'paused'] === 'boolean')) return null;
   return list;
 }
+function routeLink(hash, label, classes = 'command-link') {
+  const item = tag('a', classes, label, icon('chevron'));
+  item.href = '#' + hash;
+  return item;
+}
+function commandHeader(mark, title, trailing) {
+  return tag('div', 'command-card-head', tag('span', 'command-mark', icon(mark)),
+    tag('h2', '', title), trailing);
+}
+function commandMetric(hash, label, value) {
+  const item = tag('a','command-metric',tag('strong','',value),tag('span','',label));
+  item.href = '#' + hash;
+  return item;
+}
+function overview() {
+  const items = records('today');
+  const schedules = records('routines');
+  const pending = items?.filter(row => !row.done);
+  const remaining = schedules?.filter(row => !row.paused);
+  const next = remaining?.filter(row => typeof row.next_at === 'string' && Number.isFinite(Date.parse(row.next_at)))
+    .sort((a, b) => Date.parse(a.next_at) - Date.parse(b.next_at) || a.id - b.id)[0];
+  const agent = snapshot.agent;
+  const connected = agent?.connected === true;
+  const agentLabel = connected ? nameOf(agent.state) :
+    agent?.available === true ? 'No guest connected' :
+    agent?.available === false ? 'Unavailable' : missing;
+  const u = snapshot.usage;
+  const unknown = u?.available === true ? number(u.unknown_calls) : missing;
+  const showReview = unknown !== missing && u.unknown_calls > 0;
+  const review = unknown === missing ? 'Ledger unavailable' :
+    showReview ? unknown + (u.unknown_calls === 1 ? ' call to reconcile' : ' calls to reconcile') :
+    'No unknown API outcomes';
+  return {items, schedules, pending, remaining, next, connected, agentLabel, u, unknown, showReview, review};
+}
+
+function compactTask(item) {
+  const complete = action('Complete', item, 'task-' + item.id, id =>
+    submitCommand({command:'complete-today',id:item.id,done:true}, 'Task completed.', id));
+  const detail = tag('small','',dateLabel(item.scheduled_at) + ' · Task ' + number(item.id));
+  if (complete) {
+    detail.id = 'task-detail-' + item.id;
+    complete.setAttribute('aria-describedby',detail.id);
+    complete.title = 'Mark complete';
+    complete.replaceChildren(icon('open-task'), icon('check'));
+  }
+  return tag('li','',complete,tag('div','',tag('h3','',item.title),detail));
+}
+function renderCompact() {
+  const {items, schedules, pending, remaining, next, agentLabel, unknown, showReview, u} = overview();
+  const rows = pending?.slice(0,4) || [];
+  const all = routeLink('today','All tasks');
+  const tasks = tag('section','compact-tasks',
+    tag('div','compact-head',tag('h2','',pending ? number(pending.length) + ' open' : 'Tasks'), all),
+    items ? (writable() ? taskForm : readOnly()) : null,
+    rows.length ? tag('ul','',...rows.map(compactTask)) :
+      tag('p','compact-empty',items ? 'No open tasks.' : 'Task list unavailable.'),
+    pending?.length > rows.length ? tag('small','', 'Showing the first ' + number(rows.length) + ' open tasks.') : null);
+  const reminder = tag('a','compact-reminder',
+    tag('div','compact-head',tag('h2','',icon('loop'),'Next reminder'),icon('chevron')),
+    tag('h3','',next ? next.title : remaining?.length ? 'Next time unavailable' :
+      schedules ? 'Nothing scheduled' : 'Schedule unavailable'),
+    next ? tag('p','',dateLabel(next.next_at)) : null,
+    icon('twilight'));
+  reminder.href = '#routines';
+  const ledger = unknown === missing ? 'Ledger unavailable' :
+    showReview ? unknown + (u.unknown_calls === 1 ? ' unconfirmed call' : ' unconfirmed calls') :
+    bool(u.api_enabled, 'API on', 'API off') + ' · ' + money(u.spent_micros);
+  const details = tag('div','compact-details',reminder,
+    link('agent-desk','desk','Agent Desk',agentLabel),
+    link('usage',showReview ? 'warning' : 'chart','Usage',ledger));
+  return tag('div','compact-grid',tasks,details);
+}
+
+function renderCommand() {
+  const {items, schedules, pending, remaining, next, connected, agentLabel, u, unknown, showReview, review} = overview();
+  const now = checked || new Date();
+  const date = now.toLocaleDateString(undefined,
+    {weekday:'long',day:'numeric',month:'long',timeZone:'Asia/Kolkata'});
+  const summary = tag('section','command-hero',
+    tag('div','command-hero-copy',tag('p','command-kicker',date),
+      tag('h2','','Today at a glance'),
+      tag('p','','Your tasks, reminders, and Agent Desk in one place.'),
+      routeLink('today','Open Today','command-cta')),
+    tag('div','command-metrics',
+      commandMetric('today','Open tasks',pending ? number(pending.length) : missing),
+      commandMetric('routines','Active reminders',remaining ? number(remaining.length) : missing),
+      commandMetric('usage','Unconfirmed API calls',unknown)));
+  const first = pending?.slice(0, 4) ?? [];
+  const tasks = tag('section','command-card command-tasks',
+    commandHeader('calendar','Tasks',routeLink('today','See all')),
+    items ? (writable() ? taskForm : readOnly()) : null,
+    first.length ? tag('ul','command-task-list',...first.map(taskRow)) :
+      tag('p','command-empty',items ? 'No open tasks. Add one or come back when a reminder arrives.' : 'The task list is unavailable.'),
+    pending?.length > first.length ? tag('small','command-footnote',
+      'Showing ' + number(first.length) + ' of ' + number(pending.length) + ' open tasks.') : null);
+  const reminder = tag('section','command-card',
+    commandHeader('loop','Next reminder',routeLink('routines','Manage')),
+    tag('h3','command-detail',next ? next.title :
+      remaining?.length ? 'Next time unavailable' : schedules ? 'Nothing scheduled' : 'Schedule unavailable'),
+    tag('p','',next ? dateLabel(next.next_at) :
+      remaining?.length ? 'An active reminder has no confirmed next time.' :
+        schedules ? 'Add a routine to put a reminder on your schedule.' : 'The local service did not return the schedule.'));
+  const session = tag('section','command-card',
+    commandHeader('desk','Agent Desk',routeLink('agent-desk','Details')),
+    tag('h3','command-detail',agentLabel),
+    tag('p','',connected ? 'Live guest status. This view cannot send input.' :
+      'No desktop control is started from this view.'));
+  const ledger = tag('section','command-card',
+    commandHeader(showReview ? 'warning' : 'chart','API review',routeLink('usage','Ledger')),
+    tag('h3',showReview ? 'command-detail command-attention' : 'command-detail',review),
+    tag('p','',u?.available === true ?
+      ('Spent ' + money(u.spent_micros) + ' · ' + bool(u.api_enabled,'API enabled','API disabled')) :
+      'No usage total can be verified.'));
+  return tag('div','command-home',summary,
+    tag('div','command-grid',tasks,tag('div','command-sidebar',reminder,session,ledger)));
+}
 function renderToday() {
   const items = records('today');
   const schedules = records('routines');
@@ -298,7 +418,8 @@ function renderAgent() {
 }
 function render() {
   const key = location.hash.slice(1);
-  const page = Object.hasOwn(routes,key) ? key : 'today';
+  const page = Object.hasOwn(routes,key) ? key : 'command';
+  document.documentElement.dataset.route = page;
   const [title,subtitle,draw] = routes[page];
   for (const item of nav) {
     if (item.hash === '#' + page) item.setAttribute('aria-current','page');
@@ -308,7 +429,7 @@ function render() {
   byId('subtitle').textContent = subtitle || (checked || new Date()).toLocaleDateString('en-GB',
     {weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Kolkata'});
   byId('scene').toggleAttribute('hidden',page !== 'today');
-  document.title = title + ' · Workbench';
+  document.title = page === 'compact' ? 'Today · Dusk compact' : title + ' · Dusk';
   byId('build').textContent = snapshot ? 'Version ' + text(snapshot.version, 'unknown') : 'Local Workbench';
   view.replaceChildren(issue ? empty('Local status unavailable',issue) : snapshot ? draw() :
     tag('p','','Reading local status…'));
@@ -340,6 +461,7 @@ async function refresh() {
     issue = location.protocol === 'file:' ? 'Open the local address printed by python -m aios instead of the HTML file.' :
       error instanceof SyntaxError || error.message === 'format' ? 'The service returned an unexpected response. Try Refresh.' :
       error.name === 'AbortError' ? 'The request timed out. Check the local service and try Refresh.' :
+      location.hash === '#compact' ? 'If the session expired, reopen Command Center and check your list before retrying.' :
       'Make sure the Workbench service is running, then select Refresh.';
     byId('signal').dataset.state = 'failed';
     byId('status').textContent = 'Local status unavailable';
@@ -361,6 +483,15 @@ document.querySelector('.skip').addEventListener('click',event=>{
   event.preventDefault();
   byId('content').focus();
 });
+window.addEventListener('keydown',event=>{
+  if (location.hash !== '#compact' || event.key !== 'Escape' || event.defaultPrevented ||
+      event.isComposing || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
+      event.shiftKey || loading || document.querySelector('dialog[open]')) return;
+  event.preventDefault();
+  // Never discard an unsent title or close a browser window.
+  if (taskForm.elements.namedItem('title').value) byId('heading').focus();
+  else location.hash = 'command';
+});
 window.addEventListener('hashchange',()=>{
   if (!loading && !requiresRefresh) feedback();
   render();
@@ -368,4 +499,9 @@ window.addEventListener('hashchange',()=>{
   window.scrollTo(0,0);
 });
 render();
-refresh();
+refresh().then(()=>{
+  // On direct launch only. Do not steal focus from a control the user reached while loading.
+  if (location.hash === '#compact' && document.activeElement === document.body) {
+    (byId('task-title') || byId('heading')).focus({preventScroll:true});
+  }
+});

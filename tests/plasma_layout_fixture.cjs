@@ -150,3 +150,26 @@ for (const [width,height,gridUnit,barHeight,dockHeight,spacing] of [
         'applications:org.kde.discover.desktop','applications:systemsettings.desktop'
     ]);
 }
+
+// The action panel gets a fixed dock position only when its desktop ID exists.
+const command = 'ai-linux-os-command-center.desktop';
+for (const width of [800, 1024, 1440]) {
+    const h = setup({width, apps: [...applications, command]});
+    const expected = [
+        'preferred://filemanager', 'preferred://browser', 'applications:' + command,
+        'applications:org.kde.konsole.desktop', 'applications:ai-linux-os-agent-desk.desktop',
+        ...(width >= 1120 ? ['applications:org.kde.kate.desktop'] : []),
+        'applications:systemsettings.desktop',
+    ];
+    assert.deepEqual(h.run().bottom.pins, expected);
+    assert.equal(h.active.length, 0);
+    h.run('apply');
+    assert.deepEqual(Array.from(h.active[1].widgets[0].settings['General/launchers']), expected);
+}
+for (const apps of [[command], ['ai-linux-os.desktop'], ['ai-linux-os-agent-desk.desktop']]) {
+    const h = setup({apps});
+    const plan = h.run();
+    assert.equal(plan.top.launcher.icon, 'ai-linux-os');
+    assert.equal(plan.bottom.pins[2], 'applications:' + apps[0]);
+    assert.equal(plan.bottom.pins.length, 3);
+}

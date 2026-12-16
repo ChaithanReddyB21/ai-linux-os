@@ -47,8 +47,10 @@
         pins.push("applications:" + id);
         return true;
     }
+    const hasCommandCenter = pin("ai-linux-os-command-center.desktop");
     pin("org.kde.konsole.desktop");
-    const hasDusk = pin("ai-linux-os-agent-desk.desktop") || pin("ai-linux-os.desktop");
+    const hasAgentDesk = pin("ai-linux-os-agent-desk.desktop");
+    const hasDusk = hasCommandCenter || hasAgentDesk || pin("ai-linux-os.desktop");
     // The standalone console script also works outside a Dusk image. Leave
     // the distro icon untouched when neither installed launcher is present.
     const kickoff = {menuLabel: "Dusk", applicationsDisplay: 0};

@@ -187,3 +187,151 @@ dialog .actions {justify-content:flex-end}
   .week input:focus-visible+span,input:focus-visible,select:focus-visible,
   button:focus-visible,a:focus-visible,.theme:focus-within {outline:3px solid Highlight}
 }
+
+/* Dusk command center: no page polling, imported fonts, or animated backgrounds. */
+.command-home {display:grid;gap:1.3rem}
+.command-hero {
+  display:grid;grid-template-columns:minmax(0,1.35fr) minmax(15rem,1fr);align-items:end;gap:1.4rem;
+  padding:clamp(1.2rem,3.5vw,2.6rem);overflow:hidden;border:1px solid #594965;border-radius:1.25rem;
+  background:radial-gradient(ellipse at 85% 4%, #694663 0%, transparent 61%),
+    radial-gradient(ellipse at 9% 115%, #403465 0%, transparent 63%),#1b1a30;
+  color:#f8f4ff;
+}
+.command-hero p {color:#e3dbf5}
+.command-kicker {
+  font-size:.77rem;font-weight:650;letter-spacing:.1em;text-transform:uppercase;
+}
+.command-hero h2 {font-size:clamp(2.15rem,4vw,4rem);line-height:1.03;letter-spacing:-.055em;margin:.65rem 0 .85rem}
+.command-cta,.command-link {display:inline-flex;align-items:center;gap:.3rem;text-decoration:none;font-weight:650;min-height:2.35rem}
+.command-cta {
+  margin-top:1.2rem;padding:.45rem .65rem .45rem .85rem;border-radius:.58rem;
+  background:#e8dbff;color:#271a3b;border:1px solid #e8dbff;
+}
+.command-cta:hover {background:#fff5ff}
+.command-hero :focus-visible {outline-color:#fff1ff}
+.command-link {font-size:.82rem}
+.command-link:hover {text-decoration:underline}
+.command-link svg,.command-cta svg {width:.95rem!important;height:.95rem!important}
+.command-metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem}
+.command-metric {
+  display:flex;flex-direction:column;gap:.25rem;min-width:0;min-height:4.9rem;padding:.75rem .68rem;
+  border:1px solid #89728f;border-radius:.75rem;color:#f8f4ff;background:#221b36c9;text-decoration:none;
+}
+.command-metric:hover {background:#382b50}
+.command-metric strong {font-size:1.5rem;font-weight:620;letter-spacing:-.04em;line-height:1.1}
+.command-metric span {font-size:.76rem;color:#ede4ff;line-height:1.3}
+.command-grid {display:grid;grid-template-columns:minmax(0,1.35fr) minmax(17rem,1fr);gap:1rem;align-items:start}
+.command-sidebar {display:grid;gap:.8rem}
+.command-card {
+  min-width:0;padding:1rem 1.05rem;border:1px solid var(--line);border-radius:.95rem;background:var(--surface);
+}
+.command-card-head {display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;margin-bottom:.7rem}
+.command-card-head .command-link {margin-inline-start:auto}
+.command-mark {display:grid;place-items:center;width:2rem;height:2rem;border-radius:.55rem;color:var(--accent);background:var(--soft)}
+.command-mark svg {width:1rem!important;height:1rem!important}
+.command-detail {font-size:1.08rem;letter-spacing:-.01em;font-weight:650}
+.command-detail + p {font-size:.86rem;margin-top:.18rem}
+.command-attention {color:var(--warn)}
+.command-task-list {padding:0;list-style:none;margin-top:1rem;border-top:1px solid var(--line)}
+.command-task-list .row {padding:.7rem 0}
+.command-task-list .row + .row {border-top:1px solid var(--line)}
+.command-empty,.command-footnote {padding:.85rem 0 0}
+[data-route=command] .title {margin-bottom:1rem}
+[data-route=command] .title h1 {font-size:1.35rem;letter-spacing:-.025em}
+[data-route=command] .title>div {padding-bottom:.63rem}
+@media(max-width:71rem) {
+  .command-hero {grid-template-columns:1fr;align-items:start}
+  .command-metrics {max-width:35rem}
+}
+@media(max-width:63rem) {
+  .command-grid {grid-template-columns:1fr}
+}
+@media(max-width:48rem) {
+  nav {grid-template-columns:repeat(5,minmax(0,1fr))}
+}
+@media(max-width:34rem) {
+  nav {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .command-metrics {grid-template-columns:repeat(auto-fit,minmax(min(5.3rem,100%),1fr))}
+  .command-metric strong {font-size:1.16rem}
+}
+@media(forced-colors:active) {
+  .command-hero,.command-metric,.command-card {border-color:CanvasText}
+  .command-cta {border-color:LinkText}
+}
+
+/* The compact route is the same local page, not a second service or a browser popup. */
+.compact-enter,.compact-expand,.compact-brand {display:none}
+[data-route=command] .compact-enter,[data-route=compact] .compact-expand,
+[data-route=compact] .compact-brand {
+  display:inline-flex;align-items:center;gap:.5rem;min-height:2.4rem;text-decoration:none;
+  font-size:.85rem;font-weight:600;
+}
+[data-route=command] .title {align-items:center;flex-wrap:wrap;padding-bottom:.65rem}
+[data-route=command] .title>div {padding-bottom:0}
+.compact-enter:hover,.compact-expand:hover {text-decoration:underline}
+[data-route=compact] body {
+  --accent:light-dark(#574292,#c4b6ff);
+  --focus:light-dark(#553ab0,#dbd0ff);
+  --soft:light-dark(#f0ebff,#302c43);
+  min-height:100dvh;background:radial-gradient(ellipse at 100% 0%,light-dark(#efeafa,#282337),transparent 65%),var(--canvas);
+}
+[data-route=compact] .shell {display:block;max-width:60rem;margin:auto}
+[data-route=compact] aside,[data-route=compact] .theme {display:none}
+[data-route=compact] header {padding:.62rem clamp(1rem,3.5vw,2rem);gap:.5rem 1rem}
+[data-route=compact] .compact-brand {font-size:1.04rem;letter-spacing:-.025em}
+[data-route=compact] .connection {font-size:.78rem;gap:.45rem}
+[data-route=compact] #refresh {min-height:2.4rem;font-size:.82rem}
+[data-route=compact] .workspace {padding:1rem clamp(1rem,3.5vw,2rem)}
+[data-route=compact] .title {border:0;margin-bottom:.55rem}
+[data-route=compact] .title>div {padding:0;display:flex;align-items:baseline;flex-wrap:wrap;gap:.25rem .9rem}
+[data-route=compact] h1 {font-size:1.9rem}
+[data-route=compact] h1:focus-visible {outline:2px solid var(--focus);outline-offset:3px}
+[data-route=compact] #subtitle {margin:0;font-size:.88rem}
+[data-route=compact] :is(#notice,#problem):not(:empty) {padding:.38rem .7rem;margin-bottom:.5rem}
+.compact-grid {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(15rem,1fr);gap:clamp(1rem,3.5vw,2rem)}
+.compact-head,.compact-head h2 {display:flex;align-items:center;gap:.55rem}
+.compact-head {justify-content:space-between;flex-wrap:wrap}
+.compact-head h2 {font-size:.96rem}
+.compact-tasks #new-task>label {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.compact-tasks .quick-add {margin:.3rem 0 .65rem;display:grid;grid-template-columns:minmax(0,1fr) auto}
+.compact-tasks .quick-add button {padding-inline:.9rem}
+.compact-tasks .quick-add input:focus-visible {outline:2px solid var(--accent);outline-offset:1px;border-color:transparent}
+.compact-tasks ul {list-style:none;padding:0}
+.compact-tasks li {display:flex;align-items:center;gap:.6rem;padding:.64rem 0;border-top:1px solid var(--line)}
+.compact-tasks li div {min-width:0}
+.compact-tasks li button {
+  flex:none;justify-content:center;min-width:2.5rem;min-height:2.5rem;
+  padding:0;color:var(--accent);border:0;background:none;
+}
+.compact-tasks li button:hover {background:var(--soft)}
+#view .compact-tasks li button svg {width:1.5rem;height:1.5rem}
+.compact-tasks li button svg:last-child,.compact-tasks li button:is(:hover,:focus-visible) svg:first-child {display:none}
+.compact-tasks li button:is(:hover,:focus-visible) svg:last-child {display:block}
+.compact-tasks small {font-size:.79rem}
+.compact-empty {padding:1.1rem 0}
+.compact-details {min-width:0;padding-top:.35rem}
+.compact-reminder {
+  display:block;color:#fff7ff;text-decoration:none;border-radius:1rem;overflow:hidden;margin-bottom:.45rem;
+  background:radial-gradient(ellipse at 87% 109%,#a96681 0%,transparent 65%),linear-gradient(135deg,#28233e,#564578);
+}
+.compact-reminder .compact-head {padding:.95rem 1rem .65rem}
+.compact-reminder h3 {padding:0 1rem;font-size:1.22rem;line-height:1.3;letter-spacing:-.02em}
+.compact-reminder p {padding:.25rem 1rem 0;color:#f6eaff;font-size:.88rem;font-variant-numeric:tabular-nums}
+.compact-reminder:hover h3 {text-decoration:underline}
+#view .compact-reminder>svg:last-child {display:block;width:100%;height:auto;aspect-ratio:4;stroke:none}
+.compact-details .row-link {padding:.7rem .6rem;border-radius:.75rem}
+.compact-details .row-link p {margin-top:.05rem}
+@media(max-width:43rem) {
+  .compact-grid {grid-template-columns:1fr}
+  [data-route=compact] .connection {flex:1 0 100%;order:1}
+  [data-route=compact] .compact-brand {margin-right:auto}
+}
+@media(max-width:25rem) {
+  [data-route=compact] header {gap:.4rem .65rem}
+  [data-route=compact] .compact-brand {flex:1 0 100%}
+  .compact-tasks .quick-add {grid-template-columns:1fr}
+}
+@media(forced-colors:active) {
+  .compact-reminder {border:1px solid CanvasText;padding-bottom:1rem}
+  #view .compact-reminder>svg:last-child {display:none}
+}

@@ -103,6 +103,8 @@ class ImageSourceTests(unittest.TestCase):
             (build.WALLPAPER, b"PNG", b"JPG", "wallpaper digest"),
             ("desktop/plasma/layout.js", b'})("preview");', b'})("apply");', "default to preview"),
             (build.DESK_ENTRY, b"--open-agent-desk", b"--open", "Agent Desk launchers"),
+            (build.COMMAND_ENTRY, b"--open-command-center", b"--open %u", "Command Center launcher"),
+            (build.COMMAND_ENTRY, b"Terminal=false", b"Terminal=true", "Command Center launcher"),
             ("os/ai-linux-os.desktop", b"--open-agent-desk", b"--open", "Agent Desk launchers"),
         ):
             with self.subTest(name=name):

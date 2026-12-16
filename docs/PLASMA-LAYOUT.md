@@ -80,6 +80,20 @@ verified PNG directly, without an external renderer or network request.
    identified in step 4. Restore any panel you manually moved. Do not delete
    the Plasma configuration or reset the entire desktop.
 
+## Open the compact Command Center
+
+Choose **Dusk Command Center** in the app menu or, after applying this
+optional layout, select its checklist icon in the dock. The layout pins it
+only if the command-center launcher is installed. The entry opens a compact
+Workbench view on loopback; no AI provider or sign-in is required. Use the
+full Workbench for the rest of your settings and history.
+
+The launcher opens a Firefox window with a 15-minute idle timeout. **Full
+view** opens more Workbench controls in that same short-lived session. For
+reminder delivery, open the regular **AI Linux OS Workbench** application
+or use the separately opted-in scheduler. The compact launcher is not a
+Plasma drawer or an Agent Desk control session.
+
 ## Agent Desk is a Workbench view
 
 On a build with this feature, the Workbench launcher includes **Open Agent Desk

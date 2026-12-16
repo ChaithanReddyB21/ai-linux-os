@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Dusk Command Center
+GenericName=Quick tasks
+Comment=Check reminders and complete tasks in a compact Firefox window
+Icon=ai-linux-os-command-center
+TryExec=/usr/bin/ai-linux-os
+Exec=/usr/bin/ai-linux-os --open-command-center
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+Keywords=Dusk;Workbench;Today;Reminders;Tasks;
