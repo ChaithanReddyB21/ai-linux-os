@@ -18,7 +18,7 @@ import types
 
 
 HERE = Path(__file__).resolve().parent
-BOOT_SHA = "40f78f0cd360a14f6c1caec1fc1183e5fe5671317cf4abf14ca25fd0dd86c15b"
+BOOT_SHA = "406ac68a9d20be4b032b0ac6b7332997b4226067dff75bb13f4c709b59fa7675"
 GUEST_SHA = "a2ca328f6498d54ae5f6480e65910afb79e82b608a815f28d7ae4e7a6d129160"
 UNIT = "systemd.extra-unit.dusk-check.service"
 ANCHOR = 'emit("BOOT:" + boot)\n'
@@ -37,6 +37,12 @@ DIAGNOSTIC_STAGES |= frozenset("FIRST_DEADLINE_" + label for label in FIRST_PRES
 DIAGNOSTIC_STAGES |= frozenset(("FIRST_DEADLINE_EARLY_UNIT_EXEC",
                                 "FIRST_DEADLINE_EARLY_PYTHON_ENTRY"))
 EARLY = "DUSK-EARLY"
+CONSOLE_PARSER_SHA = "526398094e32a84861f9653531b6166ca2a313a727fccb0527c304b03d3ddff9"
+CONSOLE_TRANSPORT_SHA = "bbb2820366ffbb2c9db905227a3e9f7696eac9451839e2d8bf0dfdcee4ea15e8"
+CONSOLE_STAGES = frozenset(("FIRST_DEADLINE_RESUMED_SERIAL_EMPTY",
+                            "FIRST_DEADLINE_RESUMED_SERIAL_DATA"))
+CONSOLE_LABELS = frozenset(("KERNEL_CONSOLE", "INITRD_CONSOLE", "SWITCH_ROOT_REQUESTED",
+                            "PROBE_UNIT_FAILURE_REPORTED"))
 
 
 def public_failure(progress):
@@ -54,6 +60,36 @@ def pinned(path, expected):
     data = path.read_bytes()
     require(hashlib.sha256(data).hexdigest() == expected)
     return data
+
+
+def private_console_factory():
+    def checked_module(filename, expected):
+        path = HERE / filename
+        source = pinned(path, expected)
+        module = types.ModuleType("_" + path.stem)
+        module.__file__ = str(path)
+        exec(compile(source, str(path), "exec"), vars(module))
+        return module
+
+    parser = checked_module("dusk_boot_console.py", CONSOLE_PARSER_SHA)
+    transport = checked_module("dusk_boot_console_transport.py", CONSOLE_TRANSPORT_SHA)
+    return lambda: transport.ConsoleMonitor(parser=parser)
+
+
+def wants_console(args):
+    return len(args) == 4 and args[:2] == ["--test-only", "--diagnose-uart0"]
+
+
+def failure_lines(progress, *, enabled=False):
+    stage, label = progress.get("stage"), progress.get("uart0")
+    primary = (public_failure(progress),)
+    if (enabled is True and progress.get("uart0_setup_unavailable") is True
+            and stage in ("SETUP", "FIRST_BOOT")):
+        return primary + ("OBSERVED ROUTINE_UART0_UNAVAILABLE",)
+    if (enabled is True and type(stage) is str and stage in CONSOLE_STAGES
+            and type(label) is str and label in CONSOLE_LABELS):
+        return primary + ("OBSERVED ROUTINE_UART0_" + label,)
+    return primary
 
 
 def private_boot():
@@ -147,9 +183,11 @@ def prepare():
     return boot, guest, sizes
 
 
-def run_pair(boot, guest, disk, progress=None):
+def run_pair(boot, guest, disk, progress=None, *, diagnostic_factory=None):
     if progress is None:
         progress = {}
+    progress.pop("uart0", None)
+    progress.pop("uart0_setup_unavailable", None)
     progress["stage"] = "SETUP"
     # The private module's stock verify() still owns its ephemeral overlay,
     # nonce, bounds, cold launches, QMP, shutdown, qemu-img and base integrity.
@@ -159,6 +197,7 @@ def run_pair(boot, guest, disk, progress=None):
     seed = None
     completed = False
     first_nonce = None
+    active_console = None
 
     def expired_boot(work, serial, nonce, phase, prior):
         nonlocal first_nonce
@@ -180,6 +219,14 @@ def run_pair(boot, guest, disk, progress=None):
                 checkpoint = early_checkpoint(serial, first_nonce)
                 if checkpoint is not None:
                     progress["stage"] = checkpoint
+        stage = progress.get("stage")
+        if active_console is not None and type(stage) is str and stage in CONSOLE_STAGES:
+            try:
+                detail = active_console.read_failed_console(stage)
+            except Exception:
+                detail = None  # Never mask the original verifier failure.
+            if type(detail) is str and detail in CONSOLE_LABELS:
+                progress["uart0"] = detail
         return label
 
     def vm_args(accel, nonce, phase):
@@ -187,14 +234,27 @@ def run_pair(boot, guest, disk, progress=None):
         return candidate_args(boot, guest, args, nonce, phase)[0]
 
     def start(work, accel, nonce, phase, prior):
-        nonlocal seed, completed
+        nonlocal seed, completed, active_console
         require(not completed and re.fullmatch("[0-9a-f]{32}", nonce))
         if phase == 1:
             require(seed is None and prior == "")
         else:
             require(phase == 2 and seed is not None and seed[:2] == (nonce, prior))
         progress["stage"] = "FIRST_BOOT" if phase == 1 else "SECOND_BOOT"
-        boot_id = original_start(work, accel, nonce, phase, prior)
+        if phase == 1 and diagnostic_factory is not None:
+            with contextlib.ExitStack() as stack:
+                try:
+                    observer = stack.enter_context(diagnostic_factory())
+                except Exception:
+                    progress["uart0_setup_unavailable"] = True
+                    raise
+                active_console = observer
+                try:
+                    boot_id = original_start(work, accel, nonce, phase, prior, diagnostic=observer)
+                finally:
+                    active_console = None
+        else:
+            boot_id = original_start(work, accel, nonce, phase, prior)
         progress["stage"] = "FIRST_RECEIPT" if phase == 1 else "SECOND_RECEIPT"
         path = work / "serial"
         require(path.stat().st_size < 65536)
@@ -244,6 +304,9 @@ def main(args, progress=None):
         print("PASS STATIC_ROUTINE_PAYLOAD", *sizes, "NO_VM")
         return
     progress["stage"] = "SETUP"
+    with_console = wants_console(args)
+    if with_console:
+        args = [args[0], *args[2:]]
     require(len(args) == 3 and args[0] == "--test-only")
     require(os.geteuid() != 0 and sys.platform == "linux" and os.uname().machine == "x86_64")
     require(shutil.disk_usage("/tmp").free >= 8 * 1024**3)
@@ -251,7 +314,15 @@ def main(args, progress=None):
     boot.check_header(disk)
     require(boot.digest(disk) == args[2])
     os.umask(0o077)
-    run_pair(boot, guest, disk, progress)
+    if with_console:
+        try:
+            factory = private_console_factory()
+        except Exception:
+            progress["uart0_setup_unavailable"] = True
+            raise
+        run_pair(boot, guest, disk, progress, diagnostic_factory=factory)
+    else:
+        run_pair(boot, guest, disk, progress)
     progress["stage"] = "CLEANUP"
     require(boot.digest(disk) == args[2])
     print("PASS PRIVATE_ROUTINE_TWO_COLD_BOOTS DUE_ONCE GUEST_POWEROFF BASE_UNCHANGED")
@@ -262,5 +333,6 @@ if __name__ == "__main__":
     try:
         main(sys.argv[1:], progress)
     except Exception:
-        print(public_failure(progress), flush=True)
+        for line in failure_lines(progress, enabled=wants_console(sys.argv[1:])):
+            print(line, flush=True)
         sys.exit(1)

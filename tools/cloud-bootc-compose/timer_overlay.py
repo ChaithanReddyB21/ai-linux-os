@@ -18,8 +18,8 @@ import zlib
 
 HERE = Path(__file__).resolve().parent
 PINS = {
-    "boot.py": "40f78f0cd360a14f6c1caec1fc1183e5fe5671317cf4abf14ca25fd0dd86c15b",
-    "plasma.py": "473a569c3d3019282645dc089f4532dd9a2a23e580bc1fa544ca8194c2a61daa",
+    "boot.py": "406ac68a9d20be4b032b0ac6b7332997b4226067dff75bb13f4c709b59fa7675",
+    "plasma.py": "d1876f96bfa882cac09326bac88c312e82e5866da2a0e215b05df5f75fbdf55b",
     "timer_login_ready.py.in": "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab",
     "guest_timer_probe.py": "d33d281c93f0187786c811355d29c6703b655ccc7f8842ccd2828fe4d669c6e6",
 }

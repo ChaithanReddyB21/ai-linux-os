@@ -693,15 +693,24 @@ def expired_boot(work, serial, nonce, phase, prior):
     raise Failure("guest poweroff timeout after probe completion")
 
 
-def start(work, accel, nonce, phase, prior):
+def start(work, accel, nonce, phase, prior, *, diagnostic=None):
+    if diagnostic is not None:
+        need(phase == 1 and prior == "", "diagnostic allowed only on the first cold boot")
     serial = work / "serial"
     serial.write_bytes(b"")
     before = time.monotonic()
     print(f"BOOT {phase}: starting UEFI {accel}", flush=True)
     with (work / "monitor").open("wb") as stream, (work / "errors").open("wb") as errors:
-        p = subprocess.Popen(vm_args(accel, nonce, phase), cwd=work, stdin=subprocess.PIPE,
-                             stdout=stream, stderr=errors)
+        args = vm_args(accel, nonce, phase)
+        pass_fds = {}
+        if diagnostic is not None:
+            args = diagnostic.augment_args(args)
+            pass_fds = {"pass_fds": diagnostic.pass_fds}
+        p = subprocess.Popen(args, cwd=work, stdin=subprocess.PIPE,
+                             stdout=stream, stderr=errors, **pass_fds)
         try:
+            if diagnostic is not None:
+                diagnostic.parent_after_launch()
             p.stdin.write(b'{"execute":"qmp_capabilities"}\n{"execute":"cont"}\n')
             p.stdin.flush()
             deadline = before + (300 if accel == "kvm" else 720)
