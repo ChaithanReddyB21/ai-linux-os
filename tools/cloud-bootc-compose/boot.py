@@ -70,7 +70,7 @@ need(enforcing(), "ENFORCING")
 state = P(os.environ["STATE_DIRECTORY"])
 need(root_disk("/sysroot") and root_disk(str(state)), "INSTALLED_EXT4")
 manifest = P("/usr/lib/ai-linux-os/BUILD-INFO.json")
-need(digest(manifest).startswith("4c3cd7c725a79ce8"), "PINNED_BUILD")
+need(digest(manifest).startswith("3d6ade96c4c4d888"), "PINNED_BUILD")
 assets = json.loads(manifest.read_bytes())["sources"]
 paths = {
     "ai-linux-os": "/usr/bin/ai-linux-os",
@@ -81,6 +81,8 @@ paths = {
     "desktop/systemd/dusk-routine.service": "/usr/lib/systemd/user/dusk-routine.service",
     "desktop/systemd/dusk-routine.timer": "/usr/lib/systemd/user/dusk-routine.timer",
 }
+for n in ("metadata.json", "plasmarc", "colors"):
+    paths[f"desktop/plasma/dusk-night/{n}"] = f"/usr/share/plasma/desktoptheme/dusk-night/{n}"
 for k in assets:
     if k.startswith("payload/"):
         paths[k] = "/usr/lib/ai-linux-os/" + k.removeprefix("payload/")
@@ -125,7 +127,7 @@ def check(state):
             and stat.S_IMODE(mode.st_mode) == 0o700)
     manifest = Path("/usr/lib/ai-linux-os/BUILD-INFO.json").read_bytes()
     require(hashlib.sha256(manifest).hexdigest() ==
-            "4c3cd7c725a79ce8667a31ef8888fce76c10bdc403209618ffbb0fb450f4df06")
+            "3d6ade96c4c4d88837d6d46918e80dae5048915fb090f2de4f3f4998cef16033")
     digests = json.loads(manifest)["sources"]
     launcher = Path("/usr/bin/ai-linux-os")
     require(hashlib.sha256(launcher.read_bytes()).hexdigest() == digests["ai-linux-os"])
@@ -353,7 +355,7 @@ import subprocess
 import sys
 import tempfile
 
-BUILD = '4c3cd7c725a79ce8667a31ef8888fce76c10bdc403209618ffbb0fb450f4df06'
+BUILD = '3d6ade96c4c4d88837d6d46918e80dae5048915fb090f2de4f3f4998cef16033'
 stage = "PRECHECK"
 
 

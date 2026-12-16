@@ -22,7 +22,7 @@ import time
 import types
 
 # Refuse to change the shared v3 host/guest trust contract accidentally.
-PIN = "a2a7fa62aae3554f9fd83bdf180bfd113ab84857e12667dbfc0213f86bff33ed"
+PIN = "90e3be0dca6a1e2a531dabe7c938f5015d4ac176ff70f081c15ba964fb2eedb1"
 source = Path(__file__).with_name("boot.py").read_bytes()
 if hashlib.sha256(source).hexdigest() != PIN:
     sys.exit("FAIL PINNED_BOOT_HELPER")
@@ -58,7 +58,7 @@ check(P("/sys/firmware/efi").is_dir() and platform.freedesktop_os_release()["ID"
       and P("/run/ostree-booted").exists(), "UEFI_OSTREE")
 check(secure(), "ENFORCING")
 info = P("/usr/lib/ai-linux-os/BUILD-INFO.json")
-check(info.is_file() and hashlib.sha256(info.read_bytes()).hexdigest().startswith("4c3cd7c725a79ce8")
+check(info.is_file() and hashlib.sha256(info.read_bytes()).hexdigest().startswith("3d6ade96c4c4d888")
       and P("/usr/bin/ai-linux-os").is_file(), "DUSK")
 check(P("/usr/bin/plasmalogin").is_file() and
       P("/usr/share/wayland-sessions/plasma.desktop").is_file(), "PLM_PRESENT")
@@ -115,15 +115,15 @@ def seed_dusk():
         data = file.read_bytes()
         guard(hashlib.sha256(data).hexdigest() == digest)
         return data
-    layout = asset("layout.js", "5dc396dacb5e14535628484b05c924c294207c0b0e03c71c64217626612cc137")
+    layout = asset("layout.js", "6e3df321391b76bfe38c8f87d55e5c8a4e132e208da32e79d28d7212bd8409a2")
     asset("Dusk.png", "67c79b6d472f92334e5b2b096d249868726c2b6cc3ae09e3a23bc409ffdb49d9")
     # Pin normalized image-builder bytes, not the checkout or a theme alias.
     # A successful session must still match the registered desktop entry below.
     for filename, size, digest in (
         ("/usr/share/applications/ai-linux-os-agent-desk.desktop", 364,
          "b0f94ae7e7ce12381a64b2ac1832b02573417c05fdfed87a5396f5fdfaf2462e"),
-        ("/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg", 243,
-         "25c959f86ff1a910390dce0fd70809906ad8f10cc28fb5893ca9fcfbc3ce7990"),
+        ("/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg", 580,
+         "539948f11d4f0a75efba7b29c7dd39e67d846caca179dc26dace0cb56493cb4d"),
     ):
         installed = P(filename)
         st = installed.lstat()
@@ -171,13 +171,19 @@ def seed_dusk():
               and stat.S_IMODE(st.st_mode) == 0o600 and path.read_bytes() == data)
         labels.append(str(path))
     cfg = directory(home, ".config")
-    # Match Windward's dark sky using the stock Plasma shell style only.
+    # Select the packaged Dusk Night shell style on this fixture account only.
     # Do not switch global themes, overwrite user configs, or install assets.
-    style = P("/usr/share/plasma/desktoptheme/breeze-dark")
-    for name in ("colors", "metadata.json", "plasmarc"):
-        st = (style / name).stat()
+    style = P("/usr/share/plasma/desktoptheme/dusk-night")
+    for name, digest in (
+        ("colors", "7be2b9fa3e48b12ea765a53510a4bc9e638e7053ba616e6ce5ebbcd6e35357bc"),
+        ("metadata.json", "bbdaf5d9a87c00ea623b59accce0cad9de114b1579ef004c3e426ce4a73c6f80"),
+        ("plasmarc", "3df0cc1771b6c3077d0dd342a845f02fd1e5db462775e51e66b2140e30561ffe"),
+    ):
+        asset_path = style / name
+        st = asset_path.lstat()
         guard(stat.S_ISREG(st.st_mode) and st.st_uid == 0
-              and not (st.st_mode & 0o022) and st.st_size > 0)
+              and not (st.st_mode & 0o022) and 0 < st.st_size <= 16384)
+        guard(hashlib.sha256(asset_path.read_bytes()).hexdigest() == digest)
     guard(not os.path.lexists(cfg / "plasmarc")
           and not os.path.lexists(cfg / "plasma-org.kde.plasma.desktop-appletsrc")
           and not os.path.lexists(cfg / "kdeglobals"))
@@ -189,7 +195,7 @@ def seed_dusk():
     file(pkg / "metadata.json", b'{"KPackageStructure":"Plasma/LookAndFeel","KPlugin":{"Id":"org.dusk.fixture","Name":"Dusk test session","Version":"1.0"}}\n')
     file(scripts / "org.kde.plasma.desktop-layout.js", apply)
     file(cfg / "kdeglobals", b"[KDE]\nLookAndFeelPackage=org.dusk.fixture\n")
-    file(cfg / "plasmarc", b"[Theme]\nname=breeze-dark\n")
+    file(cfg / "plasmarc", b"[Theme]\nname=dusk-night\n")
     read("/usr/sbin/restorecon", *labels)
 try:
     seed_dusk()
@@ -395,7 +401,7 @@ DUSK_WALLPAPER_QUERY = """
 """
 # Plasma 6.8 exposes the shell's Plasma::Theme::themeName() via "theme".
 # Read the runtime name, not plasmarc. This does not establish pixel colours.
-DUSK_THEME_QUERY = 'print(typeof theme === "string" && theme === "breeze-dark" ? "READY" : "WAIT");'
+DUSK_THEME_QUERY = 'print(typeof theme === "string" && theme === "dusk-night" ? "READY" : "WAIT");'
 # Read the live applet config (not task pixels). Applet::readConfig chooses
 # KConfig's conversion from the default type. [] can yield a Qt sequence,
 # not a JS Array; use "" for the canonical raw QString, with no coercion.
@@ -577,7 +583,7 @@ for _ in range(4):
     if ready() != current or not secure():
         check(False, "SESSION_STABLE")
 emit("SESSION_STABLE")
-emit("PLASMASHELL_THEME_BREEZE_DARK")
+emit("PLASMASHELL_THEME_DUSK_NIGHT")
 emit("PLASMASHELL_DOCK_LAUNCHER_IDENTITY")
 print("DUSKDISPLAY:" + nonce + ":" + can_graphical() + ":" + drm_state(), flush=True)
 emit("DONE")
@@ -585,7 +591,7 @@ emit("DONE")
 STAGES = ("BEGIN","UEFI_OSTREE","ENFORCING","DUSK","PLM_PRESENT","FRESH_OVERLAY",
           "NEW_LOCKED_USER","FIXTURE_READY","OBSERVER_NONADMIN","PLM_LOCAL_WAYLAND",
           "KWIN_SHELL_ALIVE","STILL_ENFORCING","FRAME_READY","SESSION_STABLE",
-          "PLASMASHELL_THEME_BREEZE_DARK","PLASMASHELL_DOCK_LAUNCHER_IDENTITY","DONE")
+          "PLASMASHELL_THEME_DUSK_NIGHT","PLASMASHELL_DOCK_LAUNCHER_IDENTITY","DONE")
 
 
 def make_unit(nonce, setup):
@@ -876,7 +882,7 @@ def verify(disk, output=None):
             os.fsync(f.fileno())
         need(base.digest(output)==checksum, "FRAME_COPY")
     print("PASS PLM_KIOSK_WAYLAND KWIN_SHELL ENFORCING SESSION_STABLE")
-    print("PASS PLASMASHELL_THEME_BREEZE_DARK")
+    print("PASS PLASMASHELL_THEME_DUSK_NIGHT")
     print("PASS PLASMASHELL_DOCK_LAUNCHER_IDENTITY")
     print(f"PASS QMP_FRAME {w}x{h} SHA256 {checksum}")
 

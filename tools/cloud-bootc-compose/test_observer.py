@@ -23,7 +23,7 @@ class Observer(unittest.TestCase):
         self.assertLess(p.SETUP.index('"NEW_LOCKED_USER"'), p.SETUP.index(src))
         for case in ("fresh", "existing", "dangling", "wrong_user", "missing", "unsafe",
                      "wrong_desktop", "wrong_icon", "linked_icon", "unsafe_desktop",
-                     "hardlinked_icon", "shadow_desktop"):
+                     "hardlinked_icon", "shadow_desktop", "wrong_style", "linked_style"):
             with self.subTest(case=case), TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 home = root / "home/duskkiosk"
@@ -35,10 +35,20 @@ class Observer(unittest.TestCase):
                     rc.write_bytes(b"[Theme]\nname=original\n")
                 if case == "dangling":
                     rc.symlink_to(unrelated)
-                style = root / "usr/share/plasma/desktoptheme/breeze-dark"
+                style = root / "usr/share/plasma/desktoptheme/dusk-night"
                 style.mkdir(parents=True)
+                fixed_style = b"style"
+                adapted = src
+                digest_style = hashlib.sha256(fixed_style).hexdigest()
                 for name in ("colors", "metadata.json", "plasmarc"):
-                    (style / name).write_bytes(b"style")
+                    path = style / name
+                    path.write_bytes(b"bad" if case == "wrong_style" and name == "colors" else fixed_style)
+                    adapted, count = re.subn(r'(\("' + re.escape(name) + r'", ")[0-9a-f]{64}(?="\))',
+                                              r'\g<1>' + digest_style, adapted)
+                    self.assertEqual(count, 1)
+                if case == "linked_style":
+                    sample = (style / "colors").rename(style / "colors-local")
+                    (style / "colors").symlink_to(sample.name)
                 if case == "missing":
                     (style / "colors").unlink()
                 if case == "unsafe":
@@ -47,7 +57,6 @@ class Observer(unittest.TestCase):
                 # CI only fetches verifier sources, so fixture bytes are local.
                 assets = root / "usr/share/ai-linux-os/dusk"
                 assets.mkdir(parents=True)
-                adapted = src
                 for name, raw in (("layout.js", b'})("preview");\n'), ("Dusk.png", b"fixture")):
                     (assets / name).write_bytes(raw)
                     adapted, count = re.subn(r'(asset\("' + re.escape(name) + r'", ")[0-9a-f]{64}',
@@ -56,8 +65,8 @@ class Observer(unittest.TestCase):
                 for loc, sample, digest, bad in (
                     ("usr/share/applications/ai-linux-os-agent-desk.desktop", b"d" * 364,
                      "b0f94ae7e7ce12381a64b2ac1832b02573417c05fdfed87a5396f5fdfaf2462e", "wrong_desktop"),
-                    ("usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg", b"i" * 243,
-                     "25c959f86ff1a910390dce0fd70809906ad8f10cc28fb5893ca9fcfbc3ce7990", "wrong_icon"),
+                    ("usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg", b"i" * 580,
+                     "539948f11d4f0a75efba7b29c7dd39e67d846caca179dc26dace0cb56493cb4d", "wrong_icon"),
                 ):
                     installed = root / loc
                     installed.parent.mkdir(parents=True)
@@ -95,7 +104,7 @@ class Observer(unittest.TestCase):
                 with patch.object(Path, "stat", stat_as_guest):
                     if case in ("fresh", "hardlinked_icon"):
                         exec(compile(adapted, "<dusk>", "exec"), ns)
-                        self.assertEqual(rc.read_bytes(), b"[Theme]\nname=breeze-dark\n")
+                        self.assertEqual(rc.read_bytes(), b"[Theme]\nname=dusk-night\n")
                         self.assertEqual(stat.S_IMODE(rc.stat().st_mode), 0o600)
                         self.assertEqual(len(calls), 1)
                         self.assertEqual(calls[0][0], "/usr/sbin/restorecon")
@@ -385,7 +394,7 @@ class Observer(unittest.TestCase):
         self.assertIn('widgetById', ns['DUSK_PANELS_QUERY'])
         self.assertIn('readConfig("Image", "")', ns['DUSK_WALLPAPER_QUERY'])
         self.assertEqual(ns['DUSK_THEME_QUERY'],
-                         'print(typeof theme === "string" && theme === "breeze-dark" ? "READY" : "WAIT");')
+                         'print(typeof theme === "string" && theme === "dusk-night" ? "READY" : "WAIT");')
         self.assertIn('readConfig("launchers", "")', ns['DUSK_DOCK_QUERY'])
         for key in ('DUSK_PANELS_QUERY', 'DUSK_WALLPAPER_QUERY', 'DUSK_THEME_QUERY', 'DUSK_DOCK_QUERY'):
             script = ns[key]
@@ -397,7 +406,7 @@ class Observer(unittest.TestCase):
             self.assertTrue(ns['dusk_query'](script))
 
     def test_graphite_markers_require_stable_session_not_a_diagnostic(self):
-        theme = "PLASMASHELL_THEME_BREEZE_DARK"
+        theme = "PLASMASHELL_THEME_DUSK_NIGHT"
         dock = "PLASMASHELL_DOCK_LAUNCHER_IDENTITY"
         self.assertEqual(p.STAGES[-4:], ("SESSION_STABLE", theme, dock, "DONE"))
         for key in (theme, dock):
@@ -430,7 +439,7 @@ class Observer(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(p.Failure, "^SESSION_STABLE$"):
                         exec(compile(tail, '<poll>', 'exec'), ns)
-                    self.assertNotIn("PLASMASHELL_THEME_BREEZE_DARK", events)
+                    self.assertNotIn("PLASMASHELL_THEME_DUSK_NIGHT", events)
                     self.assertNotIn("PLASMASHELL_DOCK_LAUNCHER_IDENTITY", events)
 
     def test_type11_credentials_are_bounded(self):
