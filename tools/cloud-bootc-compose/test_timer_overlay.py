@@ -261,7 +261,11 @@ class Offline(unittest.TestCase):
             ("ENABLE", "TIMER_OWNS_SERVICE", "LINK_SHAPE"),
             ("ENABLE", "SYSTEMD_PROPERTIES", "LINK_SHAPE"),
             ("ACT", "QUERY_FAILED", "ENABLE_QUERY_FAILED"),
+            ("RELOAD", "QUERY_FAILED", "ENABLE_QUERY_FAILED"),
+            ("START", "QUERY_FAILED", "ENABLE_QUERY_FAILED"),
             ("ACT", "INPUT_UNAVAILABLE", "ENABLE_IO"),
+            ("RELOAD", "INPUT_UNAVAILABLE", "ENABLE_IO"),
+            ("START", "INPUT_UNAVAILABLE", "ENABLE_IO"),
             ("FWD", "QUERY_FAILED", "ENABLE_QUERY_FAILED"),
             ("FWD", "INPUT_UNAVAILABLE", "ENABLE_IO"),
             ("FWD", "TIMED_UNIT_FAILED", "LINK_STATE"),
@@ -276,6 +280,8 @@ class Offline(unittest.TestCase):
             ("REV", "TIMER_OWNS_SERVICE", "LINK_SHAPE"),
             ("REV", "SYSTEMD_PROPERTIES", "LINK_SHAPE"),
             ("ACT", "QUERY_TIMEOUT", "ENABLE_COMMAND_TIMEOUT"),
+            ("RELOAD", "QUERY_TIMEOUT", "ENABLE_RELOAD_TIMEOUT"),
+            ("START", "QUERY_TIMEOUT", "ENABLE_START_TIMEOUT"),
             ("FWD", "QUERY_TIMEOUT", "ENABLE_TIMER_READBACK_TIMEOUT"),
             ("REV", "QUERY_TIMEOUT", "ENABLE_SERVICE_READBACK_TIMEOUT"),
             ("FIRST_EPOCH", "QUERY_FAILED", "WAIT_QUERY_FAILED"),
@@ -374,16 +380,20 @@ class Offline(unittest.TestCase):
         guest=self.pinned_guest()
         timer,service=guest.TIMER,guest.SERVICE
         commands=(
-            [*guest.CTL,"enable","--now",timer],
+            [*guest.CTL,"enable","--no-reload",timer],
+            [*guest.CTL,"daemon-reload"],
+            [*guest.CTL,"start",timer],
             [*guest.CTL,"show","--all",timer,"--property=Unit",
              "--property=ActiveState","--property=UnitFileState","--property=SubState"],
             [*guest.CTL,"show","--all",service,"--property=TriggeredBy",
              "--property=Type","--property=Restart"],
         )
-        replies=(b"",f"Unit={service}\nActiveState=active\nUnitFileState=enabled\nSubState=waiting\n".encode(),
+        replies=(b"",b"",b"",f"Unit={service}\nActiveState=active\nUnitFileState=enabled\nSubState=waiting\n".encode(),
                  f"TriggeredBy={timer}\nType=oneshot\nRestart=no\n".encode())
         boundaries=(
             ("ACT","FIRST_EPOCH_ENABLE_COMMAND_TIMEOUT"),
+            ("RELOAD","FIRST_EPOCH_ENABLE_RELOAD_TIMEOUT"),
+            ("START","FIRST_EPOCH_ENABLE_START_TIMEOUT"),
             ("FWD","FIRST_EPOCH_ENABLE_TIMER_READBACK_TIMEOUT"),
             ("REV","FIRST_EPOCH_ENABLE_SERVICE_READBACK_TIMEOUT"),
         )
@@ -392,7 +402,7 @@ class Offline(unittest.TestCase):
                 root=Path(tmp)
                 manager=guest.Manager((os.geteuid(),None,None,None,root,root))
                 calls=[]
-                phases=["ACT"]
+                phases=[]
                 error=subprocess.TimeoutExpired(commands[failed],10,output=b"PRIVATE")
                 def run(argv,*,timeout,check,env,stdout,stderr):
                     i=len(calls)
@@ -405,7 +415,7 @@ class Offline(unittest.TestCase):
                         raise error
                     return subprocess.CompletedProcess(argv,0,replies[i])
                 with patch.object(guest.subprocess,"run",side_effect=run), self.assertRaises(subprocess.TimeoutExpired) as caught:
-                    manager.turn_on()
+                    manager.turn_on(d=phases.append)
                     manager.check_link(pre=False,d=phases.append)
                 self.assertIs(caught.exception,error)
                 self.assertEqual(calls,list(commands[:failed+1]))
@@ -418,6 +428,89 @@ class Offline(unittest.TestCase):
                 with self.assertRaisesRegex(a.Rejected,"^"+label+"$"):
                     a.markers(transcript,NONCE)
 
+    def test_split_activation_with_two_real_waits_and_revocation(self):
+        guest=self.pinned_guest()
+        timer,service=guest.TIMER,guest.SERVICE
+        start=[("enable","--no-reload",timer),("daemon-reload",),("start",timer)]
+        stop=[("stop",timer),("stop",service),("disable","--no-reload",timer),("daemon-reload",)]
+        wall=guest.datetime(2026,1,1,0,6,tzinfo=guest.UTC)
+        due=wall-guest.timedelta(minutes=5)
+        stamp,after=guest.utc_stamp(due),guest.utc_stamp(due+guest.timedelta(days=1))
+        seed=([(1,guest.TITLE,"00:01","UTC",stamp)],[],[])
+        once=([(1,guest.TITLE,"00:01","UTC",after)],[(1,stamp,"posted")],[(1,guest.TITLE,stamp,None)])
+        for case in ("ok","ACT","RELOAD","START","START+STOP","duplicate","too_soon","one_edge"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                consent=root/guest.CONSENT
+                manager=guest.Manager((os.geteuid(),None,None,None,root,root))
+                now,edge=12.0,0
+                actions,phases,receipts=[],[],[]
+                def add(*args,**kwargs):
+                    (root/guest.DB).touch()
+                    return {"id":1}
+                def show(unit,*keys):
+                    fields={"Unit":service,"ActiveState":"active" if edge else "inactive",
+                            "SubState":"waiting","UnitFileState":"enabled" if edge else "disabled",
+                            "TriggeredBy":timer if edge else "","Type":"oneshot","Restart":"no"}
+                    return {k:fields[k] for k in keys}
+                manager.package_shape=manager.workbench_closed=lambda:None
+                manager.show=show
+                manager.trigger=lambda:edge
+                manager.invocation=lambda:guest.Invocation(edge,edge+1,1,0,"success","yes")
+                def clock():
+                    return wall+guest.timedelta(seconds=now-12)
+                def sleep(seconds):
+                    nonlocal now,edge
+                    now+=seconds
+                    second=32.5 if case=="too_soon" else 72.5
+                    if now==second and case!="one_edge":
+                        edge=int(now*1_000_000)
+                def run(argv,*,timeout,check,env,stdout,stderr):
+                    nonlocal now,edge
+                    cmd=tuple(argv[len(guest.CTL):])
+                    self.assertEqual(argv[:len(guest.CTL)],list(guest.CTL))
+                    self.assertEqual((timeout,check,env,stdout,stderr),
+                                     (10,True,manager.env,subprocess.PIPE,subprocess.DEVNULL))
+                    actions.append(cmd)
+                    if consent.exists():
+                        self.assertEqual(cmd,start[len(actions)-1])
+                        if cmd==start[2]:
+                            # Timer may fire while systemctl is still returning, even if it times out.
+                            now,edge=13.0,12_500_000
+                        if case.split("+")[0]==phases[-1]:
+                            raise subprocess.TimeoutExpired(argv,10)
+                    else:
+                        if cmd==stop[0]:
+                            edge=0
+                            if case=="START+STOP":
+                                raise subprocess.CalledProcessError(1,argv)
+                    return subprocess.CompletedProcess(argv,0,b"")
+                def exercise():
+                    guest.observe(manager,root,lambda p:types.SimpleNamespace(add=add),receipts.append,
+                                  clock=lambda:now,sleep=sleep,utc_now=clock,diagnostic=phases.append)
+                mutated=(once[0],once[1],once[2]*2)
+                with patch.object(guest.subprocess,"run",side_effect=run), \
+                     patch.object(guest,"read_counts",side_effect=[seed,once,mutated if case=="duplicate" else once]):
+                    if case=="ok":
+                        exercise()
+                        self.assertEqual(receipts,list(a.TIMER[1:-1]))
+                    elif case in ("duplicate","too_soon","one_edge"):
+                        reason={"duplicate":"SECOND_TIMER_DUPLICATE","too_soon":"NOT_MINUTELY",
+                                "one_edge":"TIMER_EDGE_MISSING"}[case]
+                        with self.assertRaisesRegex(guest.Blocked,"^"+reason+"$"):
+                            exercise()
+                        self.assertEqual(receipts,list(a.TIMER[1:4]))
+                    else:
+                        with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                            exercise()
+                        self.assertEqual(phases[-1],case.split("+")[0])
+                        self.assertEqual(receipts,list(a.TIMER[1:3]))
+                        if case=="START+STOP":
+                            self.assertEqual(guest.quiet_reason(caught.exception.__cause__),"CLEAN_TIMER_STOP")
+                self.assertEqual(actions,start[:{"ACT":1,"RELOAD":2}.get(case,3)]+stop)
+                self.assertFalse(consent.exists())
+                self.assertEqual({p.name for p in root.iterdir()}, {guest.DB} if case=="START+STOP" else set())
+
     def test_guest_cleanup_uses_real_order_with_synthetic_commands(self):
         # Exercise turn_off -> show/query/pairs -> cmd. Only the process boundary
         # is simulated; a command fault must not prevent the other shutdowns.
@@ -426,34 +519,37 @@ class Offline(unittest.TestCase):
         commands=[
             ["stop",timer],
             ["stop",service],
-            ["disable",timer],
+            ["disable","--no-reload",timer],
+            ["daemon-reload"],
             ["show","--all",timer,"--property=ActiveState","--property=UnitFileState"],
             ["show","--all",service,"--property=ActiveState"],
             ["clean","--what=state",timer],
         ]
         for scenario,faults,reason,count in (
-            ("ok",{},None,6),
-            ("absent",{},None,5),
-            ("timer_stop",{0:"exit"},"CLEAN_TIMER_STOP",3),
-            ("service_stop",{1:"exit"},"CLEAN_STOP",3),
-            ("disable",{2:"exit"},"CLEAN_DISABLE",3),
-            ("all_fail",{0:"exit",1:"exit",2:"timeout"},"CLEAN_TIMER_STOP",3),
-            ("stop_disable",{1:"exit",2:"exit"},"CLEAN_STOP",3),
-            ("timer_timeout",{0:"timeout",1:"exit"},"QUERY_TIMEOUT",3),
-            ("service_timeout",{1:"timeout",2:"exit"},"QUERY_TIMEOUT",3),
-            ("disable_timeout",{2:"timeout"},"QUERY_TIMEOUT",3),
-            ("timer_query",{3:"exit"},"QUERY_FAILED",4),
-            ("service_query",{4:"timeout"},"QUERY_TIMEOUT",5),
-            ("active",{},"CLEAN_TIMER",4),
-            ("enabled",{},"CLEAN_TIMER",4),
-            ("duplicate",{},"SYSTEMD_PROPERTIES",4),
-            ("busy",{},"CLEAN_SERVICE",5),
-            ("unexpected",{},"SYSTEMD_PROPERTIES",5),
-            ("hardlink",{},"CLEAN_TIMER_STAMP",5),
-            ("symlink",{},"CLEAN_TIMER_STAMP",5),
-            ("clean",{5:"exit"},"CLEAN_STAMP",6),
-            ("clean_timeout",{5:"timeout"},"QUERY_TIMEOUT",6),
-            ("left",{},"CLEAN_STAMP_LEFT",6),
+            ("ok",{},None,7),
+            ("absent",{},None,6),
+            ("timer_stop",{0:"exit"},"CLEAN_TIMER_STOP",4),
+            ("service_stop",{1:"exit"},"CLEAN_STOP",4),
+            ("disable",{2:"exit"},"CLEAN_DISABLE",4),
+            ("reload",{3:"exit"},"CLEAN_DISABLE",4),
+            ("reload_timeout",{3:"timeout"},"QUERY_TIMEOUT",4),
+            ("all_fail",{0:"exit",1:"exit",2:"timeout"},"CLEAN_TIMER_STOP",4),
+            ("stop_disable",{1:"exit",2:"exit"},"CLEAN_STOP",4),
+            ("timer_timeout",{0:"timeout",1:"exit"},"QUERY_TIMEOUT",4),
+            ("service_timeout",{1:"timeout",2:"exit"},"QUERY_TIMEOUT",4),
+            ("disable_timeout",{2:"timeout"},"QUERY_TIMEOUT",4),
+            ("timer_query",{4:"exit"},"QUERY_FAILED",5),
+            ("service_query",{5:"timeout"},"QUERY_TIMEOUT",6),
+            ("active",{},"CLEAN_TIMER",5),
+            ("enabled",{},"CLEAN_TIMER",5),
+            ("duplicate",{},"SYSTEMD_PROPERTIES",5),
+            ("busy",{},"CLEAN_SERVICE",6),
+            ("unexpected",{},"SYSTEMD_PROPERTIES",6),
+            ("hardlink",{},"CLEAN_TIMER_STAMP",6),
+            ("symlink",{},"CLEAN_TIMER_STAMP",6),
+            ("clean",{6:"exit"},"CLEAN_STAMP",7),
+            ("clean_timeout",{6:"timeout"},"QUERY_TIMEOUT",7),
+            ("left",{},"CLEAN_STAMP_LEFT",7),
         ):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
                 home=Path(tmp)
@@ -479,16 +575,16 @@ class Offline(unittest.TestCase):
                     if faults.get(i)=="exit":
                         raise subprocess.CalledProcessError(1,["PRIVATE"])
                     raw=b""
-                    if i==3:
+                    if i==4:
                         raw={"active":b"ActiveState=active\nUnitFileState=disabled\n",
                              "enabled":b"ActiveState=inactive\nUnitFileState=enabled\n",
                              "duplicate":b"ActiveState=inactive\nActiveState=inactive\n"
                              }.get(scenario,b"UnitFileState=disabled\nActiveState=inactive\n")
-                    if i==4:
+                    if i==5:
                         raw={"busy":b"ActiveState=activating\n",
                              "unexpected":b"ActiveState=inactive\nExtra=PRIVATE\n"
                              }.get(scenario,b"ActiveState=inactive\n")
-                    if i==5 and scenario!="left":
+                    if i==6 and scenario!="left":
                         stamp.unlink()
                     return subprocess.CompletedProcess(argv,0,raw)
                 with patch.object(guest.subprocess,"run",side_effect=run):
@@ -614,8 +710,9 @@ class Offline(unittest.TestCase):
                 phases=[]
                 receipts=[]
                 waits=[]
-                def on():
+                def on(d):
                     nonlocal active
+                    d("ACT")
                     self.assertTrue(consent.is_file())
                     calls.append("enable")
                     active=True

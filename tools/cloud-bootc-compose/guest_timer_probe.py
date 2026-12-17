@@ -21,7 +21,7 @@ MAX_WAIT=155
 CTL=("/usr/bin/systemctl","--user")
 DIAG_PHASES = frozenset("""
 LOGIN USER_MANAGER NETWORK PINNED_UNITS MANAGER_BIND
-TIMER_ADMISSION SEED CONSENT ENABLE ACT FWD REV FIRST_EPOCH
+TIMER_ADMISSION SEED CONSENT ENABLE ACT RELOAD START FWD REV FIRST_EPOCH
 FIRST_AUDIT SECOND_EPOCH SECOND_AUDIT CLEANUP FINAL_IDENTITY
 """.split())
 DIAG_REASONS = frozenset("""
@@ -81,11 +81,11 @@ def read(path, *, owner, bound=400000):
 
 
 def cmd(arguments, env=None):
-    result = subprocess.run(arguments, timeout=10, check=True,
-                            env=env or {"PATH":"/usr/bin:/bin","LANG":"C"},
-                            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
-    need(len(result.stdout) < 32768, "COMMAND_OUTPUT")
-    return result.stdout.decode().strip()
+    out=subprocess.run(
+        arguments, timeout=10, check=True, env=env or {"PATH":"/usr/bin:/bin","LANG":"C"},
+        stdout=subprocess.PIPE,stderr=subprocess.DEVNULL).stdout
+    need(len(out)<32768,"COMMAND_OUTPUT")
+    return out.decode().strip()
 
 
 def pairs(raw, keys):
@@ -172,12 +172,12 @@ def check_units(service_pin,timer_pin):
 
 class Manager:
     def __init__(self, ident):
-        uid, _, _, _, runtime, home = ident
-        self.uid,self.home=uid,home
-        self.stamp = None
-        self.env = {"PATH":"/usr/bin:/bin","LANG":"C","HOME":str(home),
-                    "XDG_RUNTIME_DIR":str(runtime),
-                    "DBUS_SESSION_BUS_ADDRESS":"unix:path="+str(runtime/"bus")}
+        self.uid,_,_,_,runtime,home=ident
+        self.home=home
+        self.stamp=None
+        self.env={
+            "PATH":"/usr/bin:/bin","LANG":"C","HOME":str(home),"XDG_RUNTIME_DIR":str(runtime),
+            "DBUS_SESSION_BUS_ADDRESS":"unix:path="+str(runtime/"bus")}
 
     def show(self, unit, *keys):
         return query([*CTL,"show","--all",unit],keys,self.env)
@@ -237,8 +237,13 @@ class Manager:
              {"ActiveState":"inactive","UnitFileState":"disabled"},reason or "CLEAN_TIMER")
         need(self.show(SERVICE,"ActiveState")=={"ActiveState":"inactive"},reason or "CLEAN_SERVICE")
 
-    def turn_on(self):
-        cmd([*CTL,"enable","--now",TIMER],self.env)
+    def turn_on(self,d):
+        d("ACT")
+        cmd([*CTL,"enable","--no-reload",TIMER],self.env)
+        d("RELOAD")
+        cmd([*CTL,"daemon-reload"],self.env)
+        d("START")
+        cmd([*CTL,"start",TIMER],self.env)
 
     def turn_off(self):
         def run(reason,*args):
@@ -248,7 +253,7 @@ class Manager:
                 raise Blocked(reason) from None
         first=None
         for args in (("CLEAN_TIMER_STOP","stop",TIMER),("CLEAN_STOP","stop",SERVICE),
-                     ("CLEAN_DISABLE","disable",TIMER)):
+                     ("CLEAN_DISABLE","disable","--no-reload",TIMER),("CLEAN_DISABLE","daemon-reload")):
             try:
                 run(*args)
             except (Exception,KeyboardInterrupt) as e:
@@ -275,16 +280,13 @@ class Manager:
 
     def workbench_closed(self):
         for p in Path("/proc").iterdir():
-            if not p.name.isdigit():
-                continue
+            if not p.name.isdigit(): continue
             try:
-                if p.stat().st_uid != self.uid:
-                    continue
-                args = (p/"cmdline").read_bytes().split(b"\0")
+                if p.stat().st_uid!=self.uid: continue
+                args=(p/"cmdline").read_bytes().split(b"\0")
             except (ProcessLookupError,FileNotFoundError):
                 continue
-            workbench = (b"-m" in args and b"aios" in args) or (
-                  b"/usr/bin/ai-linux-os" in args)
+            workbench = (b"-m" in args and b"aios" in args) or b"/usr/bin/ai-linux-os" in args
             need(not workbench or (b"run-due" in args and b"--quiet" in args),
                  "WORKBENCH_ACTIVE")
 
@@ -399,8 +401,7 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
             f.flush()
             os.fsync(f.fileno())
         threshold=int(checked_clock()*1_000_000)
-        track("ACT")
-        manager.turn_on()
+        manager.turn_on(d=track)
         manager.check_link(pre=False,d=track)
         track("FIRST_EPOCH")
         first=wait_epoch(manager,threshold,clock=checked_clock,sleep=sleep)
@@ -416,7 +417,7 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
         need(read_counts(db)==once,"SECOND_TIMER_DUPLICATE")
         announce("TIMER_SECOND_UNIQUE")
     except BaseException as prior:
-        # Teardown must not mask the original proof failure.
+        # Preserve the first error.
         try:
             cleanup(manager,state,armed)
         except BaseException as error:
