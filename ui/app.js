@@ -93,6 +93,7 @@ async function submitCommand(command, success, focusId, form) {
   try {
     const response = await fetch('/api/command', {
       method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error',
+      referrerPolicy: 'same-origin',
       signal: controller.signal,
       headers: {'Content-Type': 'application/json', 'X-AIOS-CSRF': snapshot.command_token},
       body: JSON.stringify(command),
