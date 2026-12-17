@@ -18,8 +18,8 @@ import zlib
 
 HERE = Path(__file__).resolve().parent
 PINS = {
-    "boot.py": "406ac68a9d20be4b032b0ac6b7332997b4226067dff75bb13f4c709b59fa7675",
-    "plasma.py": "d1876f96bfa882cac09326bac88c312e82e5866da2a0e215b05df5f75fbdf55b",
+    "boot.py": "39b267b57cfbf996d32e35a9bbccb32bc7fd8f6cb07bf7c495613dd7a9367856",
+    "plasma.py": "ada10b6de80fe0470d2557d07720f2d00425dec66c886970623bd254a64760af",
     "timer_login_ready.py.in": "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab",
     "guest_timer_probe.py": "fae9d90a506817c66dcf531510eeea28ea457c38a0685460b1954764b5eecff7",
 }
@@ -28,7 +28,7 @@ ASSETS = (
     "bbb52cc987c54c49a0e99e36ff5850a18ef60a565135395b957f75d0f86e6c3e",
     "a02e6f7643c0a091bb726ecfcc1fcfebc77a38714fcef79ba8bb5c80269b2dc0",
 )
-BUILD = "4c3cd7c725a79ce8667a31ef8888fce76c10bdc403209618ffbb0fb450f4df06"
+BUILD = "4c66e5b25b33fa95484e127c8ee23f6a32ee1014beac80ed542c3518dbaf4206"
 SETUP = ("BEGIN","UEFI_OSTREE","ENFORCING","DUSK","PLM_PRESENT","FRESH_OVERLAY",
          "NEW_LOCKED_USER","FIXTURE_READY")
 TIMER = ("EXISTING_LOCAL_MANAGER","OFF_BY_DEFAULT","SYNTHETIC_SEED_ONLY","TIMER_FIRST_POST",
