@@ -22,6 +22,60 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
+      - name: Check mocked guest Tab witness (PR 7 only)
+        if: >-
+          matrix.os == 'ubuntu-24.04' &&
+          github.event_name == 'pull_request' &&
+          github.repository == 'ChaithanReddyB21/ai-linux-os' &&
+          github.event.pull_request.number == 7 &&
+          github.event.pull_request.head.repo.id == github.event.repository.id &&
+          github.event.pull_request.head.ref == 'review/first-guest-action' &&
+          github.event.pull_request.base.ref == 'cloud-dusk-frame'
+        env:
+          DUSK_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          [[ $DUSK_PR_HEAD =~ ^[a-f0-9]{40}$ ]]
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          # Read the raw second parent even with checkout's depth of one.
+          [[ $(git cat-file commit HEAD | sed -n '3s/^parent //p') == "$DUSK_PR_HEAD" ]]
+          # Keep these pins active under -O; the reviewed test has an assert pin.
+          sha256sum --strict --check <<'PINS'
+          d369399e88026d2e69b6050259cc46c76567a05bb1bb70ceb74bd56e2ce5961e  aios/__init__.py
+          1804fb7a3d503e9a3694f2fa35dc83a6b702ee2964696d0e0300303aff22b68e  aios/agent_desk.py
+          cd7f31a4d455e6ff0c4814c57d4bd5241d34e123714548a6c5a12b2b2bd84f09  tools/guest-action-proof/dusk_tab_ui.py
+          b29fe944ddaa6d4a68128d8cadbd07d80678bad39840d97570c856611163ce60  tools/guest-action-proof/frame_gate.py
+          c454bcea0896e67556176005ff0e2e307ec4e79acd8e327c6569210b575a17a3  tools/guest-action-proof/guest_scanout.py
+          aff3b9059fd92f46b6a6c3c1b17489853cbac8bbdf36a072817f41131bf0ea64  tools/guest-action-proof/tab_backend.py
+          b692d7e3ca4fbaec7365d23c482dbcd2f385bb40055a9ed058f1aad518d1533c  tools/guest-action-proof/test_guest_scanout.py
+          6ad27a074f493fe7e01732a1e76bb5c7923bd86ab525cc5ee3f4405d796836dd  tools/guest-action-proof/test_tab_backend.py
+          55cd1afe83eef733dc85c1b1fcda38bfda933cd48a684f13c02e37b59fe061ba  tools/guest-action-proof/test_witness_coordinator.py
+          e2ac9370e3cc591eb44ef296209c6503368f9aa2d793969e36ea0cfc465c3aed  tools/guest-action-proof/witness_coordinator.py
+          fc575c98dd27b97082a7dcc4286c44bf9191df6c3672cd756afff389bfa137f5  tools/cloud-bootc-compose/boot.py
+          111d55e9ae300a28b40340a3b1885c34b77228659eb9235d75a48d035a9f9697  tools/cloud-bootc-compose/plasma.py
+          PINS
+          # Only these two test modules; other fixture tests can open a socketpair.
+          env -i PATH="$PATH" LC_ALL=C python -I -S -O -B - <<'PY'
+          import pathlib
+          import sys
+          import unittest
+
+          def deny_live_io(event, _args):
+              if event.startswith(('socket.', 'subprocess.', 'ctypes.')) or event in {
+                  'os.exec', 'os.fork', 'os.forkpty', 'os.posix_spawn', 'os.spawn', 'os.system',
+              }:
+                  raise RuntimeError('unexpected live I/O: ' + event)
+
+          sys.addaudithook(deny_live_io)
+          repo = pathlib.Path.cwd()
+          sys.path.extend((str(repo / 'tools/guest-action-proof'), str(repo)))
+          suites = [(unittest.defaultTestLoader.loadTestsFromName(name), size)
+                    for name, size in (('test_witness_coordinator', 10), ('test_tab_backend', 15))]
+          if any(suite.countTestCases() != size for suite, size in suites):
+              raise SystemExit('unexpected mocked witness/backend test count')
+          suite = unittest.TestSuite(suite for suite, _ in suites)
+          raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
+          PY
       - name: Run unit tests
         run: python -B -m unittest discover -s tests -v
       - name: Check offline timer verifier
