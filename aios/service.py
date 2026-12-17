@@ -27,6 +27,12 @@ class LocalService:
             from .usage import UsageLedger
             self.usage = UsageLedger(state_dir / "usage.sqlite3")
 
+    def background_routines_status(self) -> dict[str, str]:
+        """Optional status for the local Workbench GET; never changes scheduling."""
+        from .background_routines import background_routines_status
+        from .workbench import default_state_dir
+        return background_routines_status(self.state_dir, expected_state_dir=default_state_dir())
+
     def project_status(self) -> dict:
         from .workbench import default_status
         result = default_status()
