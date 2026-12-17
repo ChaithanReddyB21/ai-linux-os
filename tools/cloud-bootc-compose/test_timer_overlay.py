@@ -292,6 +292,11 @@ class Offline(unittest.TestCase):
             ("FIRST_EPOCH", "TIMER_EDGE_MISSING", "EDGE_MISSING"),
             ("FIRST_EPOCH", "SERVICE_EXIT_MISSING", "SERVICE_EXIT_MISSING"),
             ("FIRST_EPOCH", "TIMED_UNIT_FAILED", "SERVICE_FAILED"),
+            ("FIRST_EPOCH", "SERVICE_CONDITION", "SERVICE_CONDITION"),
+            ("FIRST_EPOCH", "SERVICE_TIMEOUT", "SERVICE_TIMEOUT"),
+            ("FIRST_EPOCH", "SERVICE_ABNORMAL_EXIT", "SERVICE_ABNORMAL_EXIT"),
+            ("FIRST_EPOCH", "SERVICE_EXIT_NONZERO", "SERVICE_EXIT_NONZERO"),
+            ("FIRST_EPOCH", "SERVICE_RECEIPT_OTHER", "SERVICE_RECEIPT_OTHER"),
             ("FIRST_EPOCH", "WORKBENCH_ACTIVE", "WORKBENCH_OPEN"),
             ("FIRST_EPOCH", "REALTIME_STEPPED", "CLOCK"),
             ("FIRST_AUDIT", "SQLITE_INTEGRITY", "SQLITE_INTEGRITY"),
@@ -616,6 +621,96 @@ class Offline(unittest.TestCase):
         with patch.dict(sys.modules,{guest.__name__:guest}):
             exec(compile(self.probe,"<pinned-timer-guest>","exec"),vars(guest))
         return guest
+
+    def test_first_service_receipt_uses_typed_reads_and_stable_edge(self):
+        # Emulate only systemd command output; real Manager, wait, diagnostic,
+        # and host parser consume it. No actual timer or VM is claimed.
+        g=self.pinned_guest()
+        m=object.__new__(g.Manager)
+        m.env={"LANG":"C"}
+        m.workbench_closed=lambda:None
+        threshold,tick=1_000_000,2_000_000
+        props=["ExecMainStartTimestampMonotonic","ExecMainExitTimestampMonotonic",
+               "ExecMainCode","ExecMainStatus"]
+        cases=(
+            ("success",1,0,"success","yes",None),
+            ("condition",1,0,"success","no","SERVICE_CONDITION"),
+            ("priority",2,9,"timeout","no","SERVICE_CONDITION"),
+            ("timeout",2,9,"timeout","yes","SERVICE_TIMEOUT"),
+            ("signal",2,15,"signal","yes","SERVICE_ABNORMAL_EXIT"),
+            ("core",3,11,"core-dump","yes","SERVICE_ABNORMAL_EXIT"),
+            ("nonzero",1,1,"exit-code","yes","SERVICE_EXIT_NONZERO"),
+            ("retryable_nonzero",1,75,"exit-code","yes","SERVICE_EXIT_NONZERO"),
+            ("crossed_signal",3,15,"signal","yes","SERVICE_RECEIPT_OTHER"),
+            ("crossed_core",2,11,"core-dump","yes","SERVICE_RECEIPT_OTHER"),
+            ("empty_signal",2,0,"signal","yes","SERVICE_RECEIPT_OTHER"),
+            ("empty_core",3,0,"core-dump","yes","SERVICE_RECEIPT_OTHER"),
+            ("unknown_condition",2,9,"timeout","PRIVATE_SENTINEL","SERVICE_RECEIPT_OTHER"),
+            ("zero_exit_result",1,0,"exit-code","yes","SERVICE_RECEIPT_OTHER"),
+            ("nonzero_success",1,1,"success","yes","SERVICE_RECEIPT_OTHER"),
+            ("result_only",1,7,"PRIVATE_SENTINEL","yes","SERVICE_RECEIPT_OTHER"),
+            ("unknown_code",7,9,"signal","yes","SERVICE_RECEIPT_OTHER"),
+            ("edge_changed",1,75,"exit-code","yes","SERVICE_EXIT_MISSING"),
+            ("in_flight",1,75,"exit-code","yes","SERVICE_EXIT_MISSING"),
+            ("stale_service",1,75,"exit-code","yes","SERVICE_EXIT_MISSING"),
+            ("no_fresh_edge",1,75,"exit-code","yes","TIMER_EDGE_MISSING"),
+        )
+        stages=self.markers()
+        prefix=b"\n".join(stages[:14])+b"\n"
+        reject=f"DUSK-PROBE:{NONCE}:REJECT\n".encode()
+        for case,code,status,result,condition,reason in cases:
+            with self.subTest(case=case):
+                now=[0.]
+                reads=[]
+                def reply(argv,env):
+                    self.assertIs(env,m.env)
+                    if argv[0]=="/usr/bin/busctl":
+                        self.assertEqual(argv[1:4],["--user","get-property","org.freedesktop.systemd1"])
+                        if argv[5]=="org.freedesktop.systemd1.Timer":
+                            self.assertEqual(argv[4],"/org/freedesktop/systemd1/unit/dusk_2droutine_2etimer")
+                            self.assertEqual(argv[6:],["LastTriggerUSecMonotonic"])
+                            reads.append("trigger")
+                            value=threshold if case=="no_fresh_edge" else tick
+                            if case=="edge_changed" and reads.count("trigger")%2==0:
+                                value+=1
+                            return f"t {value}"
+                        self.assertEqual(argv[4:6],["/org/freedesktop/systemd1/unit/dusk_2droutine_2eservice",
+                                                   "org.freedesktop.systemd1.Service"])
+                        self.assertEqual(argv[6:],props)
+                        reads.append("typed")
+                        start=tick-1 if case=="stale_service" else tick+1
+                        end=0 if case=="in_flight" else tick+2
+                        return f"t {start}\nt {end}\ni {code}\ni {status}"
+                    self.assertEqual(argv,[*g.CTL,"show","--all",g.SERVICE,
+                                           "--property=Result","--property=ConditionResult"])
+                    reads.append("result")
+                    return f"Result={result}\nConditionResult={condition}"
+                def sleep(step):
+                    now[0]+=step
+                def check():
+                    return g.wait_epoch(m,threshold,clock=lambda:now[0],sleep=sleep,max_wait=1)
+                with patch.object(g,"cmd",side_effect=reply):
+                    if reason is None:
+                        self.assertEqual(check(),tick)
+                        self.assertEqual(reads,["trigger","typed","result","trigger"])
+                        continue
+                    with self.assertRaises(g.Blocked) as err:
+                        check()
+                self.assertEqual(g.quiet_reason(err.exception),reason)
+                output=io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    g.emit_diagnostic(NONCE,"FIRST_EPOCH",err.exception)
+                diag=output.getvalue().encode("ascii")
+                self.assertNotIn(b"PRIVATE_SENTINEL",diag)
+                self.assertEqual(diag,f"DUSK-TIMER-DIAG:{NONCE}:FIRST_EPOCH:{reason}\n".encode())
+                suffix={"TIMER_EDGE_MISSING":"EDGE_MISSING"}.get(reason,reason)
+                with self.assertRaisesRegex(a.Rejected,"^FIRST_EPOCH_"+suffix+"$"):
+                    a.markers(prefix+diag+reject,NONCE)
+                if case=="no_fresh_edge":
+                    self.assertEqual(reads,["trigger","trigger"])
+                else:
+                    calls=["trigger","typed","result","trigger"]
+                    self.assertEqual(reads,calls*(2 if reason=="SERVICE_EXIT_MISSING" else 1))
 
     def test_guest_exact_relationships_without_loading_or_starting_units(self):
         guest = self.pinned_guest()

@@ -37,6 +37,7 @@ SQLITE_INTEGRITY OFF_BY_DEFAULT REALTIME_STEPPED SEED_UNIQUE SEED_STATE
 FIRST_TIMER_POST SECOND_TIMER_DUPLICATE CLEAN_SQLITE_STATE CLEAN_PRIVATE_STATE PINNED_ROUTINE_STORE
 INSTALLED_ROUTINE_STORE PRIVATE_HOME SAME_MANAGER_ENFORCING TIMER_EDGE_MISSING SERVICE_EXIT_MISSING
 QUERY_TIMEOUT QUERY_FAILED INPUT_UNAVAILABLE INTERRUPTED UNCLASSIFIED
+SERVICE_CONDITION SERVICE_TIMEOUT SERVICE_ABNORMAL_EXIT SERVICE_EXIT_NONZERO SERVICE_RECEIPT_OTHER
 """.split())
 
 
@@ -45,14 +46,10 @@ def quiet_reason(exc):
         x=exc.args[0]
         if type(x) is str and x in DIAG_REASONS:
             return x
-    if isinstance(exc, subprocess.TimeoutExpired):
-        return "QUERY_TIMEOUT"
-    if isinstance(exc, subprocess.CalledProcessError):
-        return "QUERY_FAILED"
-    if isinstance(exc, (OSError, KeyError, UnicodeError)):
-        return "INPUT_UNAVAILABLE"
-    if isinstance(exc, KeyboardInterrupt):
-        return "INTERRUPTED"
+    for kind,label in ((subprocess.TimeoutExpired,"QUERY_TIMEOUT"),
+            (subprocess.CalledProcessError,"QUERY_FAILED"),(KeyboardInterrupt,"INTERRUPTED"),
+            ((OSError,KeyError,UnicodeError),"INPUT_UNAVAILABLE")):
+        if isinstance(exc,kind): return label
     return "UNCLASSIFIED"
 
 
@@ -105,54 +102,54 @@ def loopback_only(raw):
 
 
 def exact_login(nonce, diagnostic=lambda phase: None):
+    homes=("/home/duskkiosk","/var/home/duskkiosk")
     diagnostic("LOGIN")
-    entry = pwd.getpwnam(ACCOUNT)
-    uid = entry.pw_uid
-    need(os.geteuid()==uid and 1000<=uid<60000 and entry.pw_dir in
-         ("/home/duskkiosk","/var/home/duskkiosk"), "DISPOSABLE_USER")
+    entry=pwd.getpwnam(ACCOUNT)
+    uid=entry.pw_uid
+    need(os.geteuid()==uid and 1000<=uid<60000 and entry.pw_dir in homes, "DISPOSABLE_USER")
     need(cmd(["/usr/bin/systemd-detect-virt","--vm"]) in ("kvm","qemu")
          and Path("/run/ostree-booted").is_file()
          and ENFORCE.read_text().strip()=="1", "VM_ENFORCING")
-    cap = [x.split()[-1] for x in Path("/proc/self/status").read_text().splitlines()
+    cap=[x.split()[-1] for x in Path("/proc/self/status").read_text().splitlines()
            if x.startswith("CapEff:")]
     need(len(cap)==1 and int(cap[0],16)==0, "NONADMIN")
-    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    parsed = UUID(boot)
+    boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    parsed=UUID(boot)
     need(parsed.version==4 and str(parsed)==boot, "BOOT_ID")
-    marker_dir = READY.parent.lstat()
-    need(stat.S_ISDIR(marker_dir.st_mode) and marker_dir.st_uid==0
-         and marker_dir.st_mode & 0o022 == 0 and READY.resolve(strict=True)==READY,
+    parent=READY.parent.lstat()
+    need(stat.S_ISDIR(parent.st_mode) and parent.st_uid==0
+         and parent.st_mode & 0o022 == 0 and READY.resolve(strict=True)==READY,
          "LOGIN_MARKER")
-    marker = read(READY,owner=0,bound=256).decode("ascii")
-    pattern = f"DUSK_ROUTINE_LOGIN_V1:{nonce}:{boot}:{uid}:([a-zA-Z0-9]{{1,24}})\\n"
-    match = re.fullmatch(pattern,marker)
+    marker=read(READY,owner=0,bound=256).decode("ascii")
+    pattern=f"DUSK_ROUTINE_LOGIN_V1:{nonce}:{boot}:{uid}:([a-zA-Z0-9]{{1,24}})\\n"
+    match=re.fullmatch(pattern,marker)
     need(match is not None, "LOGIN_MARKER")
-    seat = match[1]
-    keys = ("Name","User","Active","Remote","Type","Class","Seat","Service")
+    seat=match[1]
+    keys=("Name","User","Active","Remote","Type","Class","Seat","Service")
     need(query(["/usr/bin/loginctl","show-session",seat],keys)==
          dict(zip(keys,(ACCOUNT,str(uid),"yes","no","wayland","user","seat0","plasmalogin-autologin"))),
          "EXISTING_LOCAL_LOGIN")
     diagnostic("USER_MANAGER")
-    p = query(["/usr/bin/loginctl","show-user",str(uid)],("Linger","RuntimePath","Service"))
-    runtime = Path("/run/user")/str(uid)
-    need(p=={"Linger":"no","RuntimePath":str(runtime),"Service":f"user@{uid}.service"},
+    p=query(["/usr/bin/loginctl","show-user",str(uid)],("Linger","RuntimePath","Service"))
+    rt=Path("/run/user")/str(uid)
+    need(p=={"Linger":"no","RuntimePath":str(rt),"Service":f"user@{uid}.service"},
          "EXISTING_USER_MANAGER")
-    s = runtime.lstat()
-    socket = (runtime/"bus").lstat()
+    s=rt.lstat()
+    socket=(rt/"bus").lstat()
     need(stat.S_ISDIR(s.st_mode) and s.st_uid==uid and s.st_mode&0o077==0
          and stat.S_ISSOCK(socket.st_mode) and socket.st_uid==uid, "USER_BUS")
-    p = query(["/usr/bin/systemctl","show",f"user@{uid}.service"],("MainPID","ActiveState"))
+    p=query(["/usr/bin/systemctl","show",f"user@{uid}.service"],("MainPID","ActiveState"))
     need(p["ActiveState"]=="active" and p["MainPID"].isdigit() and int(p["MainPID"])>1,
          "EXISTING_USER_MANAGER")
     diagnostic("NETWORK")
-    manager_proc = Path("/proc")/p["MainPID"]
-    need(manager_proc.stat().st_uid==uid
+    proc=Path("/proc")/p["MainPID"]
+    need(proc.stat().st_uid==uid
          and loopback_only(Path("/proc/self/net/dev").read_text())
-         and loopback_only((manager_proc/"net/dev").read_text()), "LOOPBACK_ONLY")
-    home = Path(entry.pw_dir).resolve(strict=True)
-    need(home in (Path("/home/duskkiosk"),Path("/var/home/duskkiosk"))
+         and loopback_only((proc/"net/dev").read_text()), "LOOPBACK_ONLY")
+    home=Path(entry.pw_dir).resolve(strict=True)
+    need(str(home) in homes
          and home.lstat().st_uid==uid, "DISPOSABLE_HOME")
-    return uid, boot, seat, p["MainPID"], runtime, home
+    return uid, boot, seat, p["MainPID"], rt, home
 
 
 def check_units(service_pin,timer_pin):
@@ -230,7 +227,7 @@ class Manager:
         need(link==TIMER or (pre and link==""),"TIMER_LINK_TRIGGERED_BY")
         need(service.get("Type")=="oneshot","TIMER_LINK_TYPE")
         need(service.get("Restart")=="no","TIMER_LINK_RESTART")
-        need(service=={"TriggeredBy":link,"Type":"oneshot","Restart":"no"},"TIMER_OWNS_SERVICE")
+        need(len(service)==3,"TIMER_OWNS_SERVICE")
 
     def check_off(self,reason=None):
         need(self.show(TIMER,"ActiveState","UnitFileState")==
@@ -304,21 +301,25 @@ class Invocation:
 def wait_epoch(manager, threshold, previous=0, *, clock=time.monotonic,
                sleep=time.sleep, max_wait=MAX_WAIT):
     until=clock()+max_wait
-    saw_edge=False
+    edge=False
     while clock()<until:
         manager.workbench_closed()
-        trigger=manager.trigger()
-        if trigger>max(threshold,previous):
-            saw_edge=True
-            execution=manager.invocation()
-            again=manager.trigger()
-            if again==trigger and execution.start>=trigger and execution.exit>=execution.start:
-                need(execution.start>0 and execution.code==1 and execution.status==0
-                     and execution.result=="success" and execution.condition=="yes", "TIMED_UNIT_FAILED")
-                need(not previous or trigger-previous>=40_000_000, "NOT_MINUTELY")
-                return trigger
+        tick=manager.trigger()
+        if tick>max(threshold,previous):
+            edge=True
+            e=manager.invocation()
+            if manager.trigger()==tick and tick<=e.start<=e.exit:
+                c,r=e.condition,e.result
+                need(c!="no","SERVICE_CONDITION")
+                need(c=="yes","SERVICE_RECEIPT_OTHER")
+                need(r!="timeout","SERVICE_TIMEOUT")
+                need(not (e.status>0 and (e.code,r) in ((2,"signal"),(3,"core-dump"))),"SERVICE_ABNORMAL_EXIT")
+                need(not (e.code==1 and e.status!=0 and r=="exit-code"),"SERVICE_EXIT_NONZERO")
+                need(e.start>0 and (e.code,e.status,r)==(1,0,"success"),"SERVICE_RECEIPT_OTHER")
+                need(not previous or tick-previous>=40_000_000, "NOT_MINUTELY")
+                return tick
         sleep(0.5)
-    raise Blocked("SERVICE_EXIT_MISSING" if saw_edge else "TIMER_EDGE_MISSING")
+    raise Blocked("SERVICE_EXIT_MISSING" if edge else "TIMER_EDGE_MISSING")
 
 
 def state_guards(path,uid):
@@ -417,7 +418,6 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
         need(read_counts(db)==once,"SECOND_TIMER_DUPLICATE")
         announce("TIMER_SECOND_UNIQUE")
     except BaseException as prior:
-        # Preserve the first error.
         try:
             cleanup(manager,state,armed)
         except BaseException as error:
@@ -435,18 +435,18 @@ def main(args):
     need(re.fullmatch("[a-f0-9]{32}",nonce) and all(re.fullmatch("[a-f0-9]{64}",x)
          for x in (service_pin,timer_pin,routine_pin)), "TEST_PINS")
     phases=["LOGIN"]
-    diagnostic=phases.append
+    note=phases.append
     try:
-        ident=exact_login(nonce,diagnostic)
+        ident=exact_login(nonce,note)
         uid,_,_,_,_,home=ident
-        diagnostic("PINNED_UNITS")
+        note("PINNED_UNITS")
         check_units(service_pin,timer_pin)
         source=APP/"aios/routines.py"
         need(sha256(read(source,owner=0)).hexdigest()==routine_pin, "PINNED_ROUTINE_STORE")
         sys.path.insert(0,str(APP))
         from aios import routines
         need(Path(routines.__file__).resolve()==source,"INSTALLED_ROUTINE_STORE")
-        diagnostic("MANAGER_BIND")
+        note("MANAGER_BIND")
         manager=Manager(ident)
         state=manager.state_dir()
         need(state.is_relative_to(home),"PRIVATE_HOME")
@@ -454,8 +454,8 @@ def main(args):
         def announce(stage):
             print("DUSK-TIMER:"+nonce+":"+stage,flush=True)
         announce("EXISTING_LOCAL_MANAGER")
-        observe(manager,state,routines.RoutineStore,announce,diagnostic=diagnostic)
-        diagnostic("FINAL_IDENTITY")
+        observe(manager,state,routines.RoutineStore,announce,diagnostic=note)
+        note("FINAL_IDENTITY")
         need(exact_login(nonce)==ident and ENFORCE.read_text().strip()=="1","SAME_MANAGER_ENFORCING")
         manager.workbench_closed()
         announce("DONE")
