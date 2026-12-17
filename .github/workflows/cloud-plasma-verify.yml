@@ -1,0 +1,52 @@
+name: Optional Fedora Plasma diagnostic (guest permissive only)
+
+# The project owner's deliberate push to this dedicated branch is the only
+# automatic trigger. No ordinary push, PR, schedule or GitHub release.
+on:
+  push:
+    branches: [cloud-plasma-verify]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aios-graphical-check
+  cancel-in-progress: false
+
+jobs:
+  guest:
+    if: >-
+      github.repository == 'ChaithanReddyB21/ai-linux-os' &&
+      github.event.repository.visibility == 'public' &&
+      github.event.repository.private == false &&
+      github.actor == 'ChaithanReddyB21' &&
+      github.triggering_actor == 'ChaithanReddyB21' &&
+      github.ref == 'refs/heads/cloud-plasma-verify' &&
+      github.event.deleted != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Prepare isolated runner
+        timeout-minutes: 5
+        env:
+          AIOS_RUNNER: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$AIOS_RUNNER" = github-hosted
+          test "$(uname -m)" = x86_64
+          test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
+          sudo -n apt-get -q update
+          sudo -n apt-get -q install -y --no-install-recommends podman qemu-system-x86 qemu-system-data seabios python3-pil squashfs-tools busybox-static cpio kmod xz-utils
+      - name: Boot diagnostic guest (permissive SELinux) and verify a live Plasma session
+        timeout-minutes: 32
+        env:
+          AIOS_RUNNER: ${{ runner.environment }}
+        run: |
+          /usr/bin/python3 -B tools/cloud-plasma/test_proof.py
+          bash tools/cloud-plasma/verify.sh

@@ -1,0 +1,29 @@
+#!/bin/busybox sh
+# The only disk is a read-only squashfs; all runtime changes live in RAM.
+set -eu
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+trap 'echo AIOS_INIT_FAILED >/dev/ttyS0; poweroff -f' EXIT
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=0755,size=2048m tmpfs /run
+mkdir -p /run/ci/base /run/ci/upper /run/ci/work
+insmod /squashfs.ko
+insmod /overlay.ko
+tries=0
+while ! test -b /dev/vda; do
+  tries=$((tries+1)); test "$tries" -lt 30; sleep 1
+done
+test "$(cat /sys/class/block/vda/ro)" = 1
+test ! -e /dev/vdb
+mount -t squashfs -o ro /dev/vda /run/ci/base
+mount -t overlay -o lowerdir=/run/ci/base,upperdir=/run/ci/upper,workdir=/run/ci/work overlay /newroot
+test -x /newroot/usr/lib/systemd/systemd
+test -f /newroot/etc/systemd/system/aios-check.service
+mkdir -p /newroot/dev /newroot/proc /newroot/sys /newroot/run
+echo AIOS_ROOT_MOUNTED >/dev/ttyS0
+for fs in proc sys run dev; do mount -o move "/$fs" "/newroot/$fs"; done
+printf '\nCI_STAGE SWITCH_ROOT\n' >/newroot/dev/ttyS0
+exec switch_root /newroot /usr/lib/systemd/systemd
