@@ -533,7 +533,7 @@ class Offline(unittest.TestCase):
                     cmd=tuple(argv[len(guest.CTL):])
                     self.assertEqual(argv[:len(guest.CTL)],list(guest.CTL))
                     self.assertEqual((timeout,check,env,stdout,stderr),
-                                     (20 if consent.exists() and cmd==start[1] else 10,True,manager.env,subprocess.PIPE,subprocess.DEVNULL))
+                                     (20 if cmd==("daemon-reload",) else 10,True,manager.env,subprocess.PIPE,subprocess.DEVNULL))
                     actions.append(cmd)
                     if consent.exists():
                         self.assertEqual(cmd,start[len(actions)-1])
@@ -628,10 +628,10 @@ class Offline(unittest.TestCase):
                 calls=[]
                 def run(argv,*,timeout,check,env,stdout,stderr):
                     self.assertIs(env,manager.env)
-                    self.assertEqual((timeout,check,stdout,stderr),
-                                     (10,True,subprocess.PIPE,subprocess.DEVNULL))
-                    self.assertEqual(argv[:2],["/usr/bin/systemctl","--user"])
                     i=len(calls)
+                    self.assertEqual((timeout,check,stdout,stderr),
+                                     (20 if i==3 else 10,True,subprocess.PIPE,subprocess.DEVNULL))
+                    self.assertEqual(argv[:2],["/usr/bin/systemctl","--user"])
                     calls.append(argv[2:])
                     self.assertEqual(argv[2:],commands[i])
                     if faults.get(i)=="timeout":
@@ -651,7 +651,7 @@ class Offline(unittest.TestCase):
                     if i==6 and scenario!="left":
                         stamp.unlink()
                     return subprocess.CompletedProcess(argv,0,raw)
-                with patch.object(guest.subprocess,"run",side_effect=run):
+                with patch.object(guest.time,"monotonic",return_value=0), patch.object(guest.subprocess,"run",side_effect=run):
                     if reason:
                         with self.assertRaises((guest.Blocked,subprocess.SubprocessError)) as caught:
                             manager.turn_off()
@@ -661,6 +661,43 @@ class Offline(unittest.TestCase):
                         manager.turn_off()
                         self.assertFalse(os.path.lexists(stamp))
                 self.assertEqual(calls,commands[:count])
+
+    def test_cleanup_reload_borrows_only_unspent_disable_time(self):
+        guest=self.pinned_guest()
+        commands=[("stop",guest.TIMER),("stop",guest.SERVICE),
+                  ("disable","--no-reload",guest.TIMER),("daemon-reload",)]
+        # No sleep or system changes. Move the monotonic clock at the actual
+        # subprocess boundary, including late successful returns from systemctl.
+        for disable,reload,expected,reason in (
+                (0,19,(10,10,10,20),None),
+                (1,15,(10,10,10,19),None),
+                (9,10,(10,10,10,11),None),
+                (9,11,(10,10,10,11),"CLEAN_RELOAD_Q"),
+                (9,12,(10,10,10,11),"CLEAN_RELOAD_Q"),
+                (10,1,(10,10,10,10),"CLEAN_DISABLE_Q"),
+                (11,9,(10,10,10,9),"CLEAN_DISABLE_Q"),
+                (20,0,(10,10,10),"CLEAN_DISABLE_Q")):
+            with self.subTest(disable=disable,reload=reload),tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                m=guest.Manager((os.geteuid(),None,None,None,root,root))
+                now=[100]
+                caps=[]
+                def run(argv,*,timeout,**_):
+                    idx=len(caps)
+                    self.assertEqual(tuple(argv),(*guest.CTL,*commands[idx]))
+                    caps.append(timeout)
+                    now[0]+=(9,9,disable,reload)[idx]
+                    return subprocess.CompletedProcess(argv,0,b"")
+                with patch.object(guest.time,"monotonic",side_effect=lambda:now[0]), \
+                     patch.object(guest.subprocess,"run",side_effect=run), patch.object(m,"check_off") as readback:
+                    if reason:
+                        with self.assertRaisesRegex(guest.Blocked,"^"+reason+"$"):
+                            m.turn_off()
+                        readback.assert_not_called()
+                    else:
+                        m.turn_off()
+                        readback.assert_called_once_with()
+                self.assertEqual(tuple(caps),expected)
 
     def test_wire_rejection_stages_are_distinct_and_never_pass(self):
         stages=self.markers()
