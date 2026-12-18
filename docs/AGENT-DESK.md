@@ -17,6 +17,14 @@ The first command only prints status. Without a verified backend, expect
 `state: unavailable`, `available: false`, `connected: false` and `owner: none`.
 `guest_only: true` describes the broker's routing policy, **not** proof that a guest exists.
 
+Workbench > Agent Desk > Refresh (or `python -B -m aios status`) distinguishes
+the configured adapter from the live guest connection and input owner. The
+optional `agent.host_checks` snapshot only reports x86-64 Linux, the system
+QEMU file checks, and whether a character device is visible at /dev/kvm.
+On other platforms the last two checks are null. This never opens KVM,
+starts QEMU, or grants control. Passing all three checks does not validate
+device access, an image, a guest adapter, isolation, or readiness to launch.
+
 ## Control contract
 
 Only the trusted local session controller may construct a desk, select an adapter,

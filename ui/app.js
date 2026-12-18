@@ -289,12 +289,17 @@ function renderUsage() {
 function renderAgent() {
   const a = snapshot.agent;
   if (!isRecord(a)) return empty('Agent status unavailable','No guest status was returned.');
+  const host = a.host_checks;
   return tag('div','stack',
     tag('div','note',tag('h2','',nameOf(a.state)),tag('p','',text(a.reason,'No further details reported.'))),
-    group('Connection', table([['Available',bool(a.available,'Yes','No')],
+    group('Connection', table([['Guest adapter',bool(a.backend_configured,'Configured','Not configured')],
       ['Guest connected',bool(a.connected,'Yes','No')],['Input owner',nameOf(a.owner)],
-      ['Guest-only input',bool(a.guest_only,'Yes','No')],['Session epoch',number(a.epoch)]])),
-    tag('p','','This view reports status only. It cannot start a session or control your desktop.'));
+      ['Input policy',bool(a.guest_only,'Guest only','Unknown')],['Session epoch',number(a.epoch)]])),
+    isRecord(host) ? group('Host checks',table([
+      ['x86-64 Linux',bool(host.linux_x64,'Detected','Not detected')],
+      ['System QEMU',bool(host.qemu,'File checks passed','File checks failed')],
+      ['KVM device',bool(host.kvm_device,'Detected','Not detected')]])) : null,
+    tag('p','','Refresh checks the host without opening devices or starting a VM. These checks do not prove guest isolation or grant control.'));
 }
 function render() {
   const key = location.hash.slice(1);

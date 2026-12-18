@@ -32,6 +32,9 @@ class LocalService:
         result = default_status()
         if self.desk is not None:
             result["agent"] = self.desk.status()
+            if _available("guest_supervisor"):
+                from .guest_supervisor import host_checks
+                result["agent"]["host_checks"] = host_checks()
         if self.routines is not None:
             result["routines"] = self.routines.list()
             result["today"] = self.routines.today()

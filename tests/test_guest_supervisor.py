@@ -87,6 +87,45 @@ class Child:
 
 
 class HostPolicyTests(unittest.TestCase):
+    def test_status_checks_are_metadata_only_and_do_not_enable_input(self):
+        from aios.service import LocalService
+        with tempfile.TemporaryDirectory() as temp:
+            service = LocalService(Path(temp))
+            with (patch.object(gs.sys, "platform", "linux"),
+                  patch.object(gs.platform, "machine", return_value="x86_64"),
+                  patch.object(gs, "_require_qemu"),
+                  patch.object(os, "lstat", return_value=MagicMock(st_mode=gs.stat.S_IFCHR)),
+                  patch.object(os, "open", side_effect=AssertionError("opened a device")),
+                  patch.object(subprocess, "Popen", side_effect=AssertionError("ran a process"))):
+                status = service.project_status()["agent"]
+                self.assertEqual(status["host_checks"],
+                                 {"linux_x64": True, "qemu": True, "kvm_device": True})
+                self.assertTrue(status["guest_only"])
+                self.assertFalse(status["backend_configured"])
+                self.assertFalse(status["connected"])
+                self.assertFalse(status["available"])
+                self.assertEqual(status["owner"], "none")
+
+    def test_checks_omit_errors_and_reject_a_link_instead_of_a_device(self):
+        with (patch.object(gs.sys, "platform", "linux"),
+              patch.object(gs.platform, "machine", return_value="x86_64"),
+              patch.object(gs, "_QEMU") as binary,
+              patch.object(os, "lstat", return_value=MagicMock(st_mode=gs.stat.S_IFLNK)) as probe):
+            binary.resolve.side_effect = FileNotFoundError("private path")
+            self.assertEqual(gs.host_checks(),
+                             {"linux_x64": True, "qemu": False, "kvm_device": False})
+            probe.side_effect = PermissionError("private path")
+            self.assertFalse(gs.host_checks()["kvm_device"])
+
+    def test_unsupported_host_skips_probes(self):
+        with (patch.object(gs.sys, "platform", "win32"),
+              patch.object(gs, "_require_qemu") as binary,
+              patch.object(os, "lstat") as probe):
+            self.assertEqual(gs.host_checks(),
+                             {"linux_x64": False, "qemu": None, "kvm_device": None})
+            binary.assert_not_called()
+            probe.assert_not_called()
+
     def test_no_host_fallback(self):
         with patch.object(gs.sys, "platform", "win32"):
             with self.assertRaisesRegex(gs.GuestError, "Linux"):
