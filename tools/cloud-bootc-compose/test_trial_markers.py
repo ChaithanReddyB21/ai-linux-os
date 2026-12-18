@@ -26,7 +26,7 @@ class InstalledTrialMarkers(unittest.TestCase):
         # Never inject the new probe into the proven first boot.
         first = boot.probe_unit(NONCE, 1)
         self.assertEqual(hashlib.sha256(first.encode()).hexdigest(),
-                         "326463df4aa4ebecee8338984da1e58144188d4738189f67ec905d6b3465a589")
+                         "bd0c1c56c45edfe7c78af803ff32f3bd2dd8c2b0a99a9c39f7bac1741b8cde6c")
         for phase in (1, 2):
             lines = boot.probe_unit(NONCE, phase).splitlines()
             for key in ("PrivateNetwork=yes", "DynamicUser=yes", "NoNewPrivileges=yes",

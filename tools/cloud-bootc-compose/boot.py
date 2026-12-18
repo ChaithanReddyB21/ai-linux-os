@@ -70,7 +70,7 @@ need(enforcing(), "ENFORCING")
 state = P(os.environ["STATE_DIRECTORY"])
 need(root_disk("/sysroot") and root_disk(str(state)), "INSTALLED_EXT4")
 manifest = P("/usr/lib/ai-linux-os/BUILD-INFO.json")
-need(digest(manifest).startswith("9950332b289099f5"), "PINNED_BUILD")
+need(digest(manifest).startswith("97e03b0685db1c06"), "PINNED_BUILD")
 assets = json.loads(manifest.read_bytes())["sources"]
 paths = {
     "ai-linux-os": "/usr/bin/ai-linux-os",
@@ -81,6 +81,10 @@ paths = {
     "desktop/systemd/dusk-routine.service": "/usr/lib/systemd/user/dusk-routine.service",
     "desktop/systemd/dusk-routine.timer": "/usr/lib/systemd/user/dusk-routine.timer",
 }
+for item in ("metadata.json","plasmarc","colors","widgets/panel-background.svg",
+             "translucent/widgets/panel-background.svg","solid/widgets/panel-background.svg",
+             "opaque/widgets/panel-background.svg"):
+    paths["desktop/plasma/dusk-glass/"+item]="/usr/share/plasma/desktoptheme/dusk-glass/"+item
 for k in assets:
     if k.startswith("payload/"):
         paths[k] = "/usr/lib/ai-linux-os/" + k.removeprefix("payload/")
@@ -125,7 +129,7 @@ def check(state):
             and stat.S_IMODE(mode.st_mode) == 0o700)
     manifest = Path("/usr/lib/ai-linux-os/BUILD-INFO.json").read_bytes()
     require(hashlib.sha256(manifest).hexdigest() ==
-            "9950332b289099f5532a70dd05b7f1018043c1798b0cd8162c47b81ade57012b")
+            "97e03b0685db1c06af3386d32f030cb418c33d4122261f1e9894415745e79b00")
     digests = json.loads(manifest)["sources"]
     launcher = Path("/usr/bin/ai-linux-os")
     require(hashlib.sha256(launcher.read_bytes()).hexdigest() == digests["ai-linux-os"])
@@ -353,7 +357,7 @@ import subprocess
 import sys
 import tempfile
 
-BUILD = '9950332b289099f5532a70dd05b7f1018043c1798b0cd8162c47b81ade57012b'
+BUILD = '97e03b0685db1c06af3386d32f030cb418c33d4122261f1e9894415745e79b00'
 stage = "PRECHECK"
 
 
