@@ -19,6 +19,10 @@ accept paths, firmware, hashes or process arguments from model output.
   `/usr/bin/qemu-system-x86_64`, accessible `/dev/kvm`, QEMU seccomp support and
   root-owned sticky `/var/tmp` are required. KVM is mandatory. No software
   emulation, remote machine or host-desktop fallback.
+- Before copying a disk, launch checks the opened character device with
+  [KVM_GET_API_VERSION](https://docs.kernel.org/virt/kvm/api.html#kvm-get-api-version).
+  The Linux x86-64 KVM ABI must report version 12. This read-only query does
+  not create a VM or prove that a guest desktop is connected.
 - The worker streams each file into a new private directory while checking its
   hash. QEMU receives fixed filenames there, not the original paths. Full copies
   trade startup cost and disk space for simple ownership and disposable writes.

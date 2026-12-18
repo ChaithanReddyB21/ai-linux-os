@@ -22,6 +22,8 @@ from typing import Callable
 _QEMU = Path("/usr/bin/qemu-system-x86_64")
 _SCRATCH = Path("/var/tmp")
 _MIB = 1024 * 1024
+_KVM_GET_API_VERSION = 0xAE00  # Linux x86-64 UAPI: _IO(KVMIO, 0x00).
+_KVM_API_VERSION = 12
 
 
 class GuestError(RuntimeError):
@@ -92,6 +94,14 @@ def _require_host() -> None:
         try:
             if not stat.S_ISCHR(os.fstat(fd).st_mode):
                 raise GuestError("Expected a KVM character device.")
+            # Linux-only import: Workbench must still import on Windows.
+            import fcntl
+            try:
+                version = fcntl.ioctl(fd, _KVM_GET_API_VERSION)
+            except OSError:
+                raise GuestError("Cannot query the KVM API version.") from None
+            if version != _KVM_API_VERSION:
+                raise GuestError("Unsupported KVM API version.")
         finally:
             os.close(fd)
     except OSError:
