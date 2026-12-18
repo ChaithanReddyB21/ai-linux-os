@@ -13,33 +13,36 @@ SERVICE="dusk-routine.service"
 UNITS=Path("/usr/lib/systemd/user")
 APP=Path("/usr/lib/ai-linux-os")
 ENFORCE=Path("/sys/fs/selinux/enforce")
-READY = Path("/run/dusk-routine-fixture/login-ready")
+READY=Path("/run/dusk-routine-fixture/login-ready")
 CONSENT="background-routines.enabled"
+OFF="OFF_BY_DEFAULT"
 DB="routines.sqlite3"
 TITLE="Synthetic Dusk timer verification"
 MAX_WAIT=155
 CTL=("/usr/bin/systemctl","--user")
-DIAG_PHASES = frozenset("""
+ACTIVE="ActiveState"
+DIAG_PHASES=frozenset("""
 LOGIN USER_MANAGER NETWORK PINNED_UNITS MANAGER_BIND
 TIMER_ADMISSION SEED CONSENT ENABLE ACT RELOAD START FWD REV FIRST_EPOCH
 FIRST_AUDIT SECOND_EPOCH SECOND_AUDIT CLEANUP FINAL_IDENTITY
 """.split())
-DIAG_REASONS = frozenset("""
-EXPLICIT_TEST_ONLY TEST_PINS UNSAFE_INPUT CHANGED_INPUT COMMAND_OUTPUT SYSTEMD_PROPERTIES DISPOSABLE_USER
-VM_ENFORCING NONADMIN BOOT_ID LOGIN_MARKER EXISTING_LOCAL_LOGIN
-EXISTING_USER_MANAGER USER_BUS LOOPBACK_ONLY DISPOSABLE_HOME PINNED_USER_UNIT
-REQUIRED_CONSENT EXPECTED_SCHEDULER QUIET_UNIT_ENTRY TYPED_SYSTEMD_PROPERTIES MANAGER_STATE_ENV
-FRESH_TIMER_STAMP INSTALLED_UNIT_SHAPE TIMER_OWNS_SERVICE CLEAN_TIMER CLEAN_SERVICE
-CLEAN_TIMER_STOP CLEAN_DISABLE CLEAN_STOP CLEAN_STAMP CLEAN_STAMP_LEFT CLEAN_EXTRA CLEAN_REVOKE
-TIMER_LINK_TARGET TIMER_LINK_TRIGGERED_BY TIMER_LINK_TYPE TIMER_LINK_RESTART
-CLEAN_TIMER_STAMP WORKBENCH_ACTIVE TIMED_UNIT_FAILED NOT_MINUTELY FRESH_PRIVATE_STATE
-SQLITE_INTEGRITY OFF_BY_DEFAULT REALTIME_STEPPED SEED_UNIQUE SEED_STATE
-FIRST_TIMER_POST SECOND_TIMER_DUPLICATE CLEAN_SQLITE_STATE CLEAN_PRIVATE_STATE PINNED_ROUTINE_STORE
-INSTALLED_ROUTINE_STORE PRIVATE_HOME SAME_MANAGER_ENFORCING TIMER_EDGE_MISSING SERVICE_EXIT_MISSING
-QUERY_TIMEOUT QUERY_FAILED INPUT_UNAVAILABLE INTERRUPTED UNCLASSIFIED
-SERVICE_CONDITION SERVICE_TIMEOUT SERVICE_ABNORMAL_EXIT SERVICE_EXIT_NONZERO SERVICE_RECEIPT_OTHER
+DIAG_REASONS=frozenset("""
+EXPLICIT_TEST_ONLY TEST_PINS UNSAFE_INPUT CHANGED_INPUT COMMAND_OUTPUT SYSTEMD_PROPERTIES
+DISPOSABLE_USER VM_ENFORCING NONADMIN BOOT_ID LOGIN_MARKER EXISTING_LOCAL_LOGIN
+EXISTING_USER_MANAGER USER_BUS LOOPBACK_ONLY DISPOSABLE_HOME PINNED_USER_UNIT REQUIRED_CONSENT
+EXPECTED_SCHEDULER QUIET_UNIT_ENTRY TYPED_SYSTEMD_PROPERTIES MANAGER_STATE_ENV FRESH_TIMER_STAMP
+INSTALLED_UNIT_SHAPE TIMER_OWNS_SERVICE WORKBENCH_ACTIVE TIMED_UNIT_FAILED NOT_MINUTELY
+FRESH_PRIVATE_STATE SQLITE_INTEGRITY OFF_BY_DEFAULT REALTIME_STEPPED SEED_UNIQUE SEED_STATE
+FIRST_TIMER_POST SECOND_TIMER_DUPLICATE PINNED_ROUTINE_STORE INSTALLED_ROUTINE_STORE PRIVATE_HOME
+SAME_MANAGER_ENFORCING TIMER_EDGE_MISSING QUERY_TIMEOUT QUERY_FAILED INPUT_UNAVAILABLE INTERRUPTED
+UNCLASSIFIED
 """.split())
-
+for tag,words in (
+    ("CLEAN_","TIMER SERVICE TIMER_STOP DISABLE STOP STAMP STAMP_LEFT EXTRA REVOKE TIMER_STAMP SQLITE_STATE PRIVATE_STATE TIMER_STOP_Q STOP_Q DISABLE_Q RELOAD_Q TIMER_Q SERVICE_Q STAMP_Q"),
+    ("SERVICE_","EXIT_MISSING CONDITION TIMEOUT ABNORMAL_EXIT EXIT_NONZERO RECEIPT_OTHER"),
+    ("TIMER_LINK_","TARGET TRIGGERED_BY TYPE RESTART"),
+):
+    DIAG_REASONS|={tag+w for w in words.split()}
 
 def quiet_reason(exc):
     if isinstance(exc,Blocked) and len(exc.args)==1:
@@ -51,30 +54,25 @@ def quiet_reason(exc):
         if isinstance(exc,kind): return label
     return "UNCLASSIFIED"
 
-
 def emit_diagnostic(nonce, phase, exc):
     if phase in DIAG_PHASES and re.fullmatch("[a-f0-9]{32}", nonce):
         print(f"DUSK-TIMER-DIAG:{nonce}:{phase}:{quiet_reason(exc)}", flush=True)
 
-
 class Blocked(Exception):
     pass
-
 
 def need(ok, reason):
     if not ok:
         raise Blocked(reason)
 
-
 def read(path, *, owner, bound=400000):
-    s = path.lstat()
+    s=path.lstat()
     need(stat.S_ISREG(s.st_mode) and s.st_uid == owner and s.st_nlink == 1
          and s.st_mode & 0o022 == 0 and 0 < s.st_size <= bound, "UNSAFE_INPUT")
     with path.open("rb") as f:
-        body = f.read(bound+1)
+        body=f.read(bound+1)
     need(len(body) == s.st_size, "CHANGED_INPUT")
     return body
-
 
 def cmd(arguments, env=None, *, timeout=10):
     out=subprocess.run(
@@ -83,22 +81,18 @@ def cmd(arguments, env=None, *, timeout=10):
     need(len(out)<32768,"COMMAND_OUTPUT")
     return out.decode().strip()
 
-
 def pairs(raw, keys):
-    rows = [line.split("=",1) for line in raw.splitlines()]
+    rows=[line.split("=",1) for line in raw.splitlines()]
     need(len(rows)==len(keys) and all(len(row)==2 for row in rows), "SYSTEMD_PROPERTIES")
-    result = dict(rows)
+    result=dict(rows)
     need(set(result)==set(keys) and len(result)==len(rows), "SYSTEMD_PROPERTIES")
     return result
-
 
 def query(args, keys, env=None):
     return pairs(cmd([*args, *("--property="+k for k in keys)],env),keys)
 
-
 def loopback_only(raw):
     return [s.partition(":")[0].strip() for s in raw.splitlines()[2:] if ":" in s]==["lo"]
-
 
 def exact_login(nonce, diagnostic=lambda phase: None):
     homes=("/home/duskkiosk","/var/home/duskkiosk")
@@ -136,8 +130,8 @@ def exact_login(nonce, diagnostic=lambda phase: None):
     socket=(rt/"bus").lstat()
     need(stat.S_ISDIR(s.st_mode) and s.st_uid==uid and s.st_mode&0o077==0
          and stat.S_ISSOCK(socket.st_mode) and socket.st_uid==uid, "USER_BUS")
-    p=query(["/usr/bin/systemctl","show",f"user@{uid}.service"],("MainPID","ActiveState"))
-    need(p["ActiveState"]=="active" and p["MainPID"].isdigit() and int(p["MainPID"])>1,
+    p=query(["/usr/bin/systemctl","show",f"user@{uid}.service"],("MainPID",ACTIVE))
+    need(p[ACTIVE]=="active" and p["MainPID"].isdigit() and int(p["MainPID"])>1,
          "EXISTING_USER_MANAGER")
     diagnostic("NETWORK")
     proc=Path("/proc")/p["MainPID"]
@@ -148,19 +142,17 @@ def exact_login(nonce, diagnostic=lambda phase: None):
     need(str(home) in homes and home.lstat().st_uid==uid, "DISPOSABLE_HOME")
     return uid, boot, seat, p["MainPID"], rt, home
 
-
 def check_units(service_pin,timer_pin):
-    contents = {}
+    contents={}
     for name,pin in ((SERVICE,service_pin),(TIMER,timer_pin)):
-        raw = read(UNITS/name,owner=0)
+        raw=read(UNITS/name,owner=0)
         need(sha256(raw).hexdigest()==pin, "PINNED_USER_UNIT")
         lines=contents[name]=raw.decode().splitlines()
         need(lines.count("ConditionPathExists=%S/ai-linux-os/"+CONSENT)==1,"REQUIRED_CONSENT")
     need("OnCalendar=minutely" in contents[TIMER] and "Type=oneshot" in contents[SERVICE], "EXPECTED_SCHEDULER")
-    entries = [row.split("=",1)[1] for row in contents[SERVICE] if row.startswith("ExecStart=")]
-    command = ["/usr/bin/env","-i","/usr/bin/ai-linux-os","--state-dir", "%S/ai-linux-os","run-due","--quiet"]
+    entries=[row.split("=",1)[1] for row in contents[SERVICE] if row.startswith("ExecStart=")]
+    command=["/usr/bin/env","-i","/usr/bin/ai-linux-os","--state-dir", "%S/ai-linux-os","run-due","--quiet"]
     need(len(entries)==1 and shlex.split(entries[0])==command, "QUIET_UNIT_ENTRY")
-
 
 class Manager:
     def __init__(self, ident):
@@ -177,12 +169,12 @@ class Manager:
         encoded = unit.replace("-","_2d").replace(".","_2e")
         raw = cmd(["/usr/bin/busctl","--user","get-property","org.freedesktop.systemd1",
             "/org/freedesktop/systemd1/unit/"+encoded, "org.freedesktop.systemd1."+interface,*props],self.env)
-        rows = raw.splitlines()
+        rows=raw.splitlines()
         need(len(rows)==len(props) and all(re.fullmatch("[ti] [0-9]+",s) for s in rows), "TYPED_SYSTEMD_PROPERTIES")
         return tuple(int(s.split()[1]) for s in rows)
 
     def state_dir(self):
-        text = cmd([*CTL,"show-environment"],self.env)
+        text=cmd([*CTL,"show-environment"],self.env)
         for key, suffix in (("XDG_STATE_HOME",".local/state"), ("XDG_DATA_HOME",".local/share")):
             selected=[line.split("=",1)[1] for line in text.splitlines() if line.startswith(key+"=")]
             need(len(selected)<=1,"MANAGER_STATE_ENV")
@@ -202,11 +194,11 @@ class Manager:
                  "INSTALLED_UNIT_SHAPE")
 
     def check_link(self,*,pre,d=lambda s:None):
-        keys=("Unit",) if pre else ("Unit","ActiveState","UnitFileState","SubState")
+        keys=("Unit",) if pre else ("Unit",ACTIVE,"UnitFileState","SubState")
         d("FWD")
         timer=self.show(TIMER,*keys)
         if not pre:
-            need((timer.pop("ActiveState"),timer.pop("UnitFileState"))==("active","enabled")
+            need((timer.pop(ACTIVE),timer.pop("UnitFileState"))==("active","enabled")
                  and timer.pop("SubState") in ("waiting","running"),"TIMED_UNIT_FAILED")
         need(timer.get("Unit")==SERVICE,"TIMER_LINK_TARGET")
         need(timer=={"Unit":SERVICE},"TIMER_OWNS_SERVICE")
@@ -219,9 +211,12 @@ class Manager:
         need(len(service)==3,"TIMER_OWNS_SERVICE")
 
     def check_off(self,reason=None):
-        need(self.show(TIMER,"ActiveState","UnitFileState")==
-             {"ActiveState":"inactive","UnitFileState":"disabled"},reason or "CLEAN_TIMER")
-        need(self.show(SERVICE,"ActiveState")=={"ActiveState":"inactive"},reason or "CLEAN_SERVICE")
+        for u,w,r in ((TIMER,{ACTIVE:"inactive","UnitFileState":"disabled"},"CLEAN_TIMER"),
+                      (SERVICE,{ACTIVE:"inactive"},"CLEAN_SERVICE")):
+            try: need(self.show(u,*w)==w,reason or r)
+            except subprocess.TimeoutExpired:
+                if reason: raise
+                raise Blocked(r+"_Q") from None
 
     def turn_on(self,d,*,clock=None):
         clock=clock or time.monotonic
@@ -240,6 +235,8 @@ class Manager:
     def turn_off(self):
         def run(reason,*args):
             try: cmd([*CTL,*args],self.env)
+            except subprocess.TimeoutExpired:
+                raise Blocked(("CLEAN_RELOAD" if args==("daemon-reload",) else reason)+"_Q") from None
             except subprocess.CalledProcessError: raise Blocked(reason) from None
         first=None
         for args in (("CLEAN_TIMER_STOP","stop",TIMER),("CLEAN_STOP","stop",SERVICE),
@@ -259,7 +256,7 @@ class Manager:
         return self.members(TIMER,"Timer",["LastTriggerUSecMonotonic"])[0]
 
     def invocation(self):
-        first,end,code,status = self.members(SERVICE,"Service",
+        first,end,code,status=self.members(SERVICE,"Service",
              ["ExecMainStartTimestampMonotonic","ExecMainExitTimestampMonotonic", "ExecMainCode","ExecMainStatus"])
         results=self.show(SERVICE,"Result","ConditionResult")
         return Invocation(first,end,code,status,results["Result"],results["ConditionResult"])
@@ -274,7 +271,6 @@ class Manager:
             workbench = (b"-m" in args and b"aios" in args) or b"/usr/bin/ai-linux-os" in args
             need(not workbench or (b"run-due" in args and b"--quiet" in args), "WORKBENCH_ACTIVE")
 
-
 @dataclass(frozen=True)
 class Invocation:
     start:int
@@ -283,7 +279,6 @@ class Invocation:
     status:int
     result:str
     condition:str
-
 
 def wait_epoch(manager, threshold, previous=0, *, clock=time.monotonic, sleep=time.sleep, max_wait=MAX_WAIT):
     until=clock()+max_wait
@@ -307,12 +302,10 @@ def wait_epoch(manager, threshold, previous=0, *, clock=time.monotonic, sleep=ti
         sleep(0.5)
     raise Blocked("SERVICE_EXIT_MISSING" if edge else "TIMER_EDGE_MISSING")
 
-
 def state_guards(path,uid):
     s=path.lstat()
     need(path.resolve(strict=True)==path and stat.S_ISDIR(s.st_mode) and s.st_uid==uid
          and stat.S_IMODE(s.st_mode)==0o700 and not list(path.iterdir()), "FRESH_PRIVATE_STATE")
-
 
 def read_counts(db):
     with closing(sqlite3.connect(db.as_uri()+"?mode=ro",uri=True)) as conn:
@@ -324,10 +317,8 @@ def read_counts(db):
             "SELECT routine_id,title,scheduled_at,completed_at FROM routine_entry",
         ))
 
-
 def utc_stamp(d):
     return d.isoformat(timespec="microseconds").replace("+00:00","Z")
-
 
 def cleanup(manager,state,armed):
     db=state/DB
@@ -348,20 +339,19 @@ def cleanup(manager,state,armed):
         db.unlink()
     need(not list(state.iterdir()),"CLEAN_PRIVATE_STATE")
 
-
 def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.sleep,
             utc_now=lambda:datetime.now(UTC), diagnostic=lambda phase: None):
-    track=diagnostic
-    track("TIMER_ADMISSION")
-    manager.package_shape()
-    manager.check_link(pre=True)
-    manager.check_off("OFF_BY_DEFAULT")
-    need(manager.trigger()==0 and manager.invocation().start==0,"OFF_BY_DEFAULT")
-    manager.workbench_closed()
-    announce("OFF_BY_DEFAULT")
-    track("SEED")
+    d,m=diagnostic,manager
+    d("TIMER_ADMISSION")
+    m.package_shape()
+    m.check_link(pre=True)
+    m.check_off(OFF)
+    need(m.trigger()==0 and m.invocation().start==0,OFF)
+    m.workbench_closed()
+    announce(OFF)
+    d("SEED")
     wall_ref,mono_ref=utc_now(),clock()
-    def checked_clock():
+    def safe_now():
         now=clock()
         need(abs((utc_now()-wall_ref).total_seconds()-(now-mono_ref)) <= 5, "REALTIME_STEPPED")
         return now
@@ -376,37 +366,36 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
         stamp,nextstamp=utc_stamp(due),utc_stamp(due+timedelta(days=1))
         need(read_counts(db)==([(1,TITLE,label,"UTC",stamp)],[],[]), "SEED_STATE")
         announce("SYNTHETIC_SEED_ONLY")
-        track("CONSENT")
+        d("CONSENT")
         with consent.open("xb") as f:
             armed=True
             os.fchmod(f.fileno(),0o600)
             f.write(b"disposable timer proof\n")
             f.flush()
             os.fsync(f.fileno())
-        threshold=int(checked_clock()*1_000_000)
-        manager.turn_on(d=track)
-        manager.check_link(pre=False,d=track)
-        track("FIRST_EPOCH")
-        first=wait_epoch(manager,threshold,clock=checked_clock,sleep=sleep)
-        checked_clock()
-        track("FIRST_AUDIT")
+        threshold=int(safe_now()*1_000_000)
+        m.turn_on(d=d)
+        m.check_link(pre=False,d=d)
+        d("FIRST_EPOCH")
+        first=wait_epoch(m,threshold,clock=safe_now,sleep=sleep)
+        safe_now()
+        d("FIRST_AUDIT")
         once=([(1,TITLE,label,"UTC",nextstamp)],[(1,stamp,"posted")],[(1,TITLE,stamp,None)])
         need(read_counts(db)==once,"FIRST_TIMER_POST")
         announce("TIMER_FIRST_POST")
-        track("SECOND_EPOCH")
-        wait_epoch(manager,threshold,first,clock=checked_clock,sleep=sleep)
-        checked_clock()
-        track("SECOND_AUDIT")
+        d("SECOND_EPOCH")
+        wait_epoch(m,threshold,first,clock=safe_now,sleep=sleep)
+        safe_now()
+        d("SECOND_AUDIT")
         need(read_counts(db)==once,"SECOND_TIMER_DUPLICATE")
         announce("TIMER_SECOND_UNIQUE")
     except BaseException as prior:
-        try: cleanup(manager,state,armed)
+        try: cleanup(m,state,armed)
         except BaseException as error: raise prior from error
         raise
-    track("CLEANUP")
-    cleanup(manager,state,armed)
+    d("CLEANUP")
+    cleanup(m,state,armed)
     announce("DISABLED_AND_CLEAN")
-
 
 def main(args):
     need(sys.flags.isolated and sys.dont_write_bytecode and len(args)==5
@@ -427,21 +416,20 @@ def main(args):
         from aios import routines
         need(Path(routines.__file__).resolve()==source,"INSTALLED_ROUTINE_STORE")
         note("MANAGER_BIND")
-        manager=Manager(ident)
-        state=manager.state_dir()
+        m=Manager(ident)
+        state=m.state_dir()
         need(state.is_relative_to(home),"PRIVATE_HOME")
         state_guards(state,uid)
         def announce(stage): print("DUSK-TIMER:"+nonce+":"+stage,flush=True)
         announce("EXISTING_LOCAL_MANAGER")
-        observe(manager,state,routines.RoutineStore,announce,diagnostic=note)
+        observe(m,state,routines.RoutineStore,announce,diagnostic=note)
         note("FINAL_IDENTITY")
         need(exact_login(nonce)==ident and ENFORCE.read_text().strip()=="1","SAME_MANAGER_ENFORCING")
-        manager.workbench_closed()
+        m.workbench_closed()
         announce("DONE")
     except (Exception, KeyboardInterrupt) as exc:
         emit_diagnostic(nonce,phases[-1],exc)
         raise Blocked(quiet_reason(exc)) from None
-
 
 if __name__=="__main__":
     try:

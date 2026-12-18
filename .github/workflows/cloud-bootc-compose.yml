@@ -150,13 +150,13 @@ jobs:
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=TIMER_HELPERS_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_overlay.py" > "$work/timer_overlay.py"
-          echo 'bc8f30a14d45f0d3137020fc5cbcad97d9dab5181b18089b1f5469543ab0cc2f  ../timer_overlay.py' | sha256sum --check --status
+          echo 'a8a838d85480295c5859b6d72c774b010ef4f3a535ef1dfd1fde6c1c18b7c4a9  ../timer_overlay.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_login_ready.py.in" > "$work/timer_login_ready.py.in"
           echo 'eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  ../timer_login_ready.py.in' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/guest_timer_probe.py" > "$work/guest_timer_probe.py"
-          echo 'cf0f2273e851a6e3ddbe2b7bdd68332a194e93a4e181e2513715731d8d655f28  ../guest_timer_probe.py' | sha256sum --check --status
+          echo '05b200842f9dd0af993f58f7cde0caa55d7050c49abf24c6d6716b5c588d6e22  ../guest_timer_probe.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_timer_overlay.py" > "$work/test_timer_overlay.py"
-          echo '91fd028a4a71e693b1010fe6ef2bd65420da9f8b900f62522103703e58d1c040  ../test_timer_overlay.py' | sha256sum --check --status
+          echo 'a3a2eebdcae364ca26f17ea317b68e263167fe682d6109bf4773f3fcf1232f48  ../test_timer_overlay.py' | sha256sum --check --status
           gate=TIMER_PAYLOAD_PREFLIGHT
           shape=$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -I -B "$work/timer_overlay.py" --preflight 3>&-)
           [[ "$shape" =~ ^PASS[[:space:]]STATIC_TIMER_OVERLAY[[:space:]]([1-9][0-9]{0,4})[[:space:]]NO_VM$ ]]
@@ -693,13 +693,13 @@ jobs:
           [[ -f "$work/plasma.py" && ! -L "$work/plasma.py" && -O "$work/plasma.py" ]]
           echo "e6635c6101056421fa12146d1ff98f1651009a4c0cbe5000e9e47592ca3d912d  $work/plasma.py" | sha256sum --check --status
           [[ -f "$work/timer_overlay.py" && ! -L "$work/timer_overlay.py" && -O "$work/timer_overlay.py" ]]
-          echo "bc8f30a14d45f0d3137020fc5cbcad97d9dab5181b18089b1f5469543ab0cc2f  $work/timer_overlay.py" | sha256sum --check --status
+          echo "a8a838d85480295c5859b6d72c774b010ef4f3a535ef1dfd1fde6c1c18b7c4a9  $work/timer_overlay.py" | sha256sum --check --status
           [[ -f "$work/timer_login_ready.py.in" && ! -L "$work/timer_login_ready.py.in" && -O "$work/timer_login_ready.py.in" ]]
           echo "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  $work/timer_login_ready.py.in" | sha256sum --check --status
           [[ -f "$work/guest_timer_probe.py" && ! -L "$work/guest_timer_probe.py" && -O "$work/guest_timer_probe.py" ]]
-          echo "cf0f2273e851a6e3ddbe2b7bdd68332a194e93a4e181e2513715731d8d655f28  $work/guest_timer_probe.py" | sha256sum --check --status
+          echo "05b200842f9dd0af993f58f7cde0caa55d7050c49abf24c6d6716b5c588d6e22  $work/guest_timer_probe.py" | sha256sum --check --status
           [[ -f "$work/test_timer_overlay.py" && ! -L "$work/test_timer_overlay.py" && -O "$work/test_timer_overlay.py" ]]
-          echo "91fd028a4a71e693b1010fe6ef2bd65420da9f8b900f62522103703e58d1c040  $work/test_timer_overlay.py" | sha256sum --check --status
+          echo "a3a2eebdcae364ca26f17ea317b68e263167fe682d6109bf4773f3fcf1232f48  $work/test_timer_overlay.py" | sha256sum --check --status
           home=$(mktemp -d "$work/timer-home.XXXXXXXX")
           receipt=$(mktemp "$home/receipt.XXXXXXXX")
           gate=DUSK_TIMER_VM
@@ -751,6 +751,10 @@ jobs:
                    b'CLEANUP_STAMP_COMMAND', b'CLEANUP_STAMP_REMAINS', b'CLEANUP_EXTRA_STATE',
                    b'CLEANUP_DATABASE', b'CLEANUP_NOT_EMPTY', b'CLEANUP_PROPERTY_SHAPE',
                    b'CLEANUP_QUERY_FAILED', b'CLEANUP_QUERY_TIMEOUT', b'CLEANUP_IO',
+                   b'CLEANUP_TIMER_STOP_TIMEOUT', b'CLEANUP_SERVICE_STOP_TIMEOUT',
+                   b'CLEANUP_DISABLE_TIMEOUT', b'CLEANUP_RELOAD_TIMEOUT',
+                   b'CLEANUP_TIMER_READBACK_TIMEOUT', b'CLEANUP_SERVICE_READBACK_TIMEOUT',
+                   b'CLEANUP_STAMP_CLEAN_TIMEOUT',
                    b'CLEANUP_IDENTITY')
           if rc == 0 and got == passed + b'\n':
               print(passed.decode('ascii'))

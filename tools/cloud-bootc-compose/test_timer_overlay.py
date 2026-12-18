@@ -381,6 +381,36 @@ class Offline(unittest.TestCase):
         early=b"\n".join(stages[:13])+b"\n"
         self.assertEqual(a.transcript(early+diag+b"CLEAN_DISABLE\n"+reject,NONCE),"SERIAL_PROBE")
 
+    def test_cleanup_timeout_requires_both_audits_and_terminal_rejection(self):
+        guest=self.pinned_guest()
+        stages=self.markers()
+        reject=f"DUSK-PROBE:{NONCE}:REJECT\n".encode()
+        cases={
+            "CLEAN_TIMER_STOP_Q":"CLEANUP_TIMER_STOP_TIMEOUT",
+            "CLEAN_STOP_Q":"CLEANUP_SERVICE_STOP_TIMEOUT",
+            "CLEAN_DISABLE_Q":"CLEANUP_DISABLE_TIMEOUT",
+            "CLEAN_RELOAD_Q":"CLEANUP_RELOAD_TIMEOUT",
+            "CLEAN_TIMER_Q":"CLEANUP_TIMER_READBACK_TIMEOUT",
+            "CLEAN_SERVICE_Q":"CLEANUP_SERVICE_READBACK_TIMEOUT",
+            "CLEAN_STAMP_Q":"CLEANUP_STAMP_CLEAN_TIMEOUT",
+        }
+        self.assertEqual(cases,a.CLEANUP_TIMEOUT)
+        for reason,label in cases.items():
+            self.assertIn(reason,guest.DIAG_REASONS)
+            self.assertIn(label,a.LABELS)
+            stream=io.StringIO()
+            with contextlib.redirect_stdout(stream):
+                guest.emit_diagnostic(NONCE,"CLEANUP",guest.Blocked(reason))
+            row=stream.getvalue().encode()
+            for i in range(len(stages)+1):
+                prefix=b"".join(stage+b"\n" for stage in stages[:i])
+                exact=prefix+row+reject
+                for raw in (exact,prefix+row,exact+b"tail",exact+reject,
+                            exact.replace(row,row.replace(NONCE.encode(),b"c"*32))):
+                    with self.subTest(reason=reason,i=i),self.assertRaises(a.Rejected) as caught:
+                        a.markers(raw,NONCE)
+                    self.assertEqual(caught.exception.args==(label,),i==16 and raw==exact)
+
     def test_enable_timeout_is_attributed_to_each_actual_command(self):
         guest=self.pinned_guest()
         timer,service=guest.TIMER,guest.SERVICE
@@ -565,14 +595,15 @@ class Offline(unittest.TestCase):
             ("service_stop",{1:"exit"},"CLEAN_STOP",4),
             ("disable",{2:"exit"},"CLEAN_DISABLE",4),
             ("reload",{3:"exit"},"CLEAN_DISABLE",4),
-            ("reload_timeout",{3:"timeout"},"QUERY_TIMEOUT",4),
+            ("reload_timeout",{3:"timeout"},"CLEAN_RELOAD_Q",4),
             ("all_fail",{0:"exit",1:"exit",2:"timeout"},"CLEAN_TIMER_STOP",4),
             ("stop_disable",{1:"exit",2:"exit"},"CLEAN_STOP",4),
-            ("timer_timeout",{0:"timeout",1:"exit"},"QUERY_TIMEOUT",4),
-            ("service_timeout",{1:"timeout",2:"exit"},"QUERY_TIMEOUT",4),
-            ("disable_timeout",{2:"timeout"},"QUERY_TIMEOUT",4),
+            ("timer_timeout",{0:"timeout",1:"exit"},"CLEAN_TIMER_STOP_Q",4),
+            ("service_timeout",{1:"timeout",2:"exit"},"CLEAN_STOP_Q",4),
+            ("disable_timeout",{2:"timeout"},"CLEAN_DISABLE_Q",4),
+            ("timer_readback_timeout",{4:"timeout"},"CLEAN_TIMER_Q",5),
             ("timer_query",{4:"exit"},"QUERY_FAILED",5),
-            ("service_query",{5:"timeout"},"QUERY_TIMEOUT",6),
+            ("service_query",{5:"timeout"},"CLEAN_SERVICE_Q",6),
             ("active",{},"CLEAN_TIMER",5),
             ("enabled",{},"CLEAN_TIMER",5),
             ("duplicate",{},"SYSTEMD_PROPERTIES",5),
@@ -581,7 +612,7 @@ class Offline(unittest.TestCase):
             ("hardlink",{},"CLEAN_TIMER_STAMP",6),
             ("symlink",{},"CLEAN_TIMER_STAMP",6),
             ("clean",{6:"exit"},"CLEAN_STAMP",7),
-            ("clean_timeout",{6:"timeout"},"QUERY_TIMEOUT",7),
+            ("clean_timeout",{6:"timeout"},"CLEAN_STAMP_Q",7),
             ("left",{},"CLEAN_STAMP_LEFT",7),
         ):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:

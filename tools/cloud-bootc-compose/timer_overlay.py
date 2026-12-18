@@ -21,7 +21,7 @@ PINS = {
     "boot.py": "42b8aa0fe91ff64d66775976fc38dffd7afd90c8403ebd251397f720b0390028",
     "plasma.py": "e6635c6101056421fa12146d1ff98f1651009a4c0cbe5000e9e47592ca3d912d",
     "timer_login_ready.py.in": "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab",
-    "guest_timer_probe.py": "cf0f2273e851a6e3ddbe2b7bdd68332a194e93a4e181e2513715731d8d655f28",
+    "guest_timer_probe.py": "05b200842f9dd0af993f58f7cde0caa55d7050c49abf24c6d6716b5c588d6e22",
 }
 ASSETS = (
     "be312174712470cc3c3fc26ff150333656f9c73a72d8c733e455db9bcd48e39e",
@@ -129,11 +129,20 @@ CLEANUP_DETAIL = {
     "QUERY_TIMEOUT": "CLEANUP_QUERY_TIMEOUT",
     "INPUT_UNAVAILABLE": "CLEANUP_IO",
 }
+CLEANUP_TIMEOUT = {
+    "CLEAN_TIMER_STOP_Q": "CLEANUP_TIMER_STOP_TIMEOUT",
+    "CLEAN_STOP_Q": "CLEANUP_SERVICE_STOP_TIMEOUT",
+    "CLEAN_DISABLE_Q": "CLEANUP_DISABLE_TIMEOUT",
+    "CLEAN_RELOAD_Q": "CLEANUP_RELOAD_TIMEOUT",
+    "CLEAN_TIMER_Q": "CLEANUP_TIMER_READBACK_TIMEOUT",
+    "CLEAN_SERVICE_Q": "CLEANUP_SERVICE_READBACK_TIMEOUT",
+    "CLEAN_STAMP_Q": "CLEANUP_STAMP_CLEAN_TIMEOUT",
+}
 LABELS = frozenset(("HOST", "BOOT_SETUP", "WATCHER", "USER_MANAGER", "ADMISSION", "SEED",
                     "FIRST_EPOCH", "SECOND_EPOCH", "CLEANUP", "QMP", "DISK", "MALFORMED",
                     "SERIAL_SETUP", "SERIAL_WATCHER", "SERIAL_PROBE", "SERIAL_LIMIT", "SERIAL_READ")) \
     | frozenset(ADMISSION_DETAIL.values()) | frozenset(FIRST_DETAIL.values()) \
-    | frozenset(CLEANUP_DETAIL.values()) | {"CLEANUP_IDENTITY"}
+    | frozenset(CLEANUP_DETAIL.values()) | frozenset(CLEANUP_TIMEOUT.values()) | {"CLEANUP_IDENTITY"}
 PREFIXES = (b"DUSKDESK:", b"DUSK-WATCH:", b"DUSK-PROBE:", b"DUSK-TIMER:", b"DUSK-TIMER-DIAG:")
 DIAG = {
     "LOGIN": "USER_MANAGER", "USER_MANAGER": "USER_MANAGER",
@@ -349,6 +358,10 @@ def transcript(data,nonce):
                 # Cleanup can supersede a failed seed or tick. Never infer success.
                 if m[1]==b"CLEANUP" and probe_i+2<=i<=probe_i+5:
                     reason=m[2].decode("ascii")
+                    # Only normal teardown follows both audited timer markers.
+                    # Earlier failure cleanup must never attest those milestones.
+                    if i==probe_i+5 and reason in CLEANUP_TIMEOUT:
+                        return CLEANUP_TIMEOUT[reason]
                     early=("CLEAN_EXTRA","CLEAN_SQLITE_STATE","CLEAN_PRIVATE_STATE","INPUT_UNAVAILABLE")
                     if reason in CLEANUP_DETAIL and (i>probe_i+2 or reason in early):
                         return CLEANUP_DETAIL[reason]
