@@ -36,10 +36,19 @@ WALLPAPER_SHA256 = "67c79b6d472f92334e5b2b096d249868726c2b6cc3ae09e3a23bc409ffdb
 DESK_ENTRY = "desktop/plasma/ai-linux-os-agent-desk.desktop"
 APP_ICON = "/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg"
 USER_UNITS = ("dusk-routine.service", "dusk-routine.timer")
+GLASS_ASSETS = (
+    "metadata.json", "plasmarc", "colors", "widgets/panel-background.svg",
+    "translucent/widgets/panel-background.svg", "solid/widgets/panel-background.svg",
+    "opaque/widgets/panel-background.svg",
+)
+GLASS_DIRS = ("", "widgets", "translucent", "translucent/widgets", "opaque",
+              "opaque/widgets", "solid", "solid/widgets")
 EXTRAS = {
     DESK_ENTRY: "usr/share/applications/ai-linux-os-agent-desk.desktop",
     "desktop/plasma/layout.js": "usr/share/ai-linux-os/dusk/layout.js",
     WALLPAPER: "usr/share/ai-linux-os/dusk/Dusk.png",
+    **{f"desktop/plasma/dusk-glass/{name}": f"usr/share/plasma/desktoptheme/dusk-glass/{name}"
+       for name in GLASS_ASSETS},
     **{f"desktop/systemd/{name}": f"usr/lib/systemd/user/{name}" for name in USER_UNITS},
 }
 DISKS = ("qcow2",)
@@ -119,6 +128,8 @@ def stage(directory: Path, files: dict[str, bytes]) -> None:
         path.chmod(0o755 if relative == "ai-linux-os" else 0o644)
     for name in ("payload", "payload/aios", "payload/ui", "desktop", "desktop/plasma", "desktop/systemd"):
         (directory / name).chmod(0o755)
+    for name in GLASS_DIRS:
+        (directory / "desktop/plasma/dusk-glass" / name).chmod(0o755)
 
 
 def smoke(context: Path) -> None:

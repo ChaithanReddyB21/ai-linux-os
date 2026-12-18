@@ -89,6 +89,20 @@ To use it without Dusk, find **Agent Desk** in the application menu and
 pin it manually if desired. Unpin it to undo. Earlier image builds do not
 gain this launcher by selecting a wallpaper or running the panel script.
 
+## Optional Dusk Glass panel style
+
+On an image containing the `dusk-glass` style, open **System Settings → Colors
+& Themes → Plasma Style**. Note the currently selected style; choose **Dusk Glass**
+and **Apply**. To undo, select the previous style and apply it again. Selecting
+a Plasma Style does not replace your wallpaper, create panels, enable a timer,
+or change Workbench. There is no automatic first-login activation.
+
+The standard and opaque panel assets are opaque. The translucent variant uses
+a tinted panel with a dark center; Plasma/KWin decides which asset and effects
+to use. This package does not enable compositor effects globally. No installed
+guest screenshot, blur, battery, performance, or rendered contrast result is
+established by the package or its static tests.
+
 ## Validation boundaries
 
 Run `python3 -B -m unittest discover -s tests -p test_plasma_layout.py -v`

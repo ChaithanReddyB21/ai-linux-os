@@ -43,6 +43,10 @@ class LayerTest(unittest.TestCase):
                  f"usr/lib/systemd/user/dusk-routine.{suffix}" for suffix in ("service", "timer")}
         expected = {
             **units,
+            **{f"desktop/plasma/dusk-glass/{name}": f"usr/share/plasma/desktoptheme/dusk-glass/{name}"
+               for name in ("metadata.json", "plasmarc", "colors", "widgets/panel-background.svg",
+                            "translucent/widgets/panel-background.svg",
+                            "solid/widgets/panel-background.svg", "opaque/widgets/panel-background.svg")},
             "desktop/plasma/ai-linux-os-agent-desk.desktop": "usr/share/applications/ai-linux-os-agent-desk.desktop",
             "desktop/plasma/layout.js": "usr/share/ai-linux-os/dusk/layout.js",
             "desktop/plasma/Dusk.png": "usr/share/ai-linux-os/dusk/Dusk.png",
@@ -52,6 +56,12 @@ class LayerTest(unittest.TestCase):
         for folder in ("usr/share/ai-linux-os", "usr/share/ai-linux-os/dusk"):
             self.assertTrue(layer.getmember(folder).isdir())
             self.assertEqual(layer.getmember(folder).mode, 0o755)
+        theme = "usr/share/plasma/desktoptheme/dusk-glass"
+        for suffix in ("", "/widgets", "/translucent", "/translucent/widgets", "/opaque",
+                       "/opaque/widgets", "/solid", "/solid/widgets"):
+            folder = layer.getmember(theme + suffix)
+            self.assertTrue(folder.isdir())
+            self.assertEqual((folder.uid, folder.gid, folder.mode), (0, 0, 0o755))
         for src, dst in expected.items():
             item = layer.getmember(dst)
             self.assertTrue(item.isfile())
