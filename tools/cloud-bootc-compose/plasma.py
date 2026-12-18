@@ -22,7 +22,7 @@ import time
 import types
 
 # Refuse to change the shared v3 host/guest trust contract accidentally.
-PIN = "39b267b57cfbf996d32e35a9bbccb32bc7fd8f6cb07bf7c495613dd7a9367856"
+PIN = "42b8aa0fe91ff64d66775976fc38dffd7afd90c8403ebd251397f720b0390028"
 source = Path(__file__).with_name("boot.py").read_bytes()
 if hashlib.sha256(source).hexdigest() != PIN:
     sys.exit("FAIL PINNED_BOOT_HELPER")
@@ -58,7 +58,7 @@ check(P("/sys/firmware/efi").is_dir() and platform.freedesktop_os_release()["ID"
       and P("/run/ostree-booted").exists(), "UEFI_OSTREE")
 check(secure(), "ENFORCING")
 info = P("/usr/lib/ai-linux-os/BUILD-INFO.json")
-check(info.is_file() and hashlib.sha256(info.read_bytes()).hexdigest().startswith("4c66e5b25b33fa95")
+check(info.is_file() and hashlib.sha256(info.read_bytes()).hexdigest().startswith("9950332b289099f5")
       and P("/usr/bin/ai-linux-os").is_file(), "DUSK")
 check(P("/usr/bin/plasmalogin").is_file() and
       P("/usr/share/wayland-sessions/plasma.desktop").is_file(), "PLM_PRESENT")
