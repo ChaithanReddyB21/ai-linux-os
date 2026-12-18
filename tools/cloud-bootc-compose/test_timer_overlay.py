@@ -414,13 +414,13 @@ class Offline(unittest.TestCase):
                     self.assertEqual(argv,commands[i])
                     self.assertEqual(phases[-1],boundaries[i][0])
                     self.assertEqual((timeout,check,env,stdout,stderr),
-                                     (10,True,manager.env,subprocess.PIPE,subprocess.DEVNULL))
+                                     (20 if i==1 else 10,True,manager.env,subprocess.PIPE,subprocess.DEVNULL))
                     calls.append(argv)
                     if i==failed:
                         raise error
                     return subprocess.CompletedProcess(argv,0,replies[i])
                 with patch.object(guest.subprocess,"run",side_effect=run), self.assertRaises(subprocess.TimeoutExpired) as caught:
-                    manager.turn_on(d=phases.append)
+                    manager.turn_on(d=phases.append,clock=lambda:0)
                     manager.check_link(pre=False,d=phases.append)
                 self.assertIs(caught.exception,error)
                 self.assertEqual(calls,list(commands[:failed+1]))
@@ -432,6 +432,34 @@ class Offline(unittest.TestCase):
                 transcript=b"\n".join(self.markers()[:14])+b"\n"+row+f"DUSK-PROBE:{NONCE}:REJECT\n".encode()
                 with self.assertRaisesRegex(a.Rejected,"^"+label+"$"):
                     a.markers(transcript,NONCE)
+
+    def test_reload_uses_only_unspent_enable_time(self):
+        guest=self.pinned_guest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            manager=guest.Manager((os.geteuid(),None,None,None,root,root))
+            for durations,expected_caps,failed in (
+                    ((1,15,1),(10,19,10),None),   # Slow reload, spare enable time.
+                    ((9,5,1),(10,11,10),None),
+                    ((10,0,0),(10,),"ACT"),       # Ambiguous late returns fail closed.
+                    ((9,11,0),(10,11),"RELOAD"),
+                    ((1,1,11),(10,19,10),"START")):
+                with self.subTest(durations=durations):
+                    now=[100.0]
+                    phases,caps=[],[]
+                    def run(argv,*,timeout,**_):
+                        caps.append(timeout)
+                        now[0]+=durations[len(caps)-1]
+                        return subprocess.CompletedProcess(argv,0,b"")
+                    with patch.object(guest.subprocess,"run",side_effect=run):
+                        if failed:
+                            with self.assertRaises(subprocess.TimeoutExpired):
+                                manager.turn_on(d=phases.append,clock=lambda:now[0])
+                            self.assertEqual(phases[-1],failed)
+                        else:
+                            manager.turn_on(d=phases.append,clock=lambda:now[0])
+                            self.assertEqual(phases,["ACT","RELOAD","START"])
+                    self.assertEqual(tuple(caps),expected_caps)
 
     def test_split_activation_with_two_real_waits_and_revocation(self):
         guest=self.pinned_guest()
@@ -475,7 +503,7 @@ class Offline(unittest.TestCase):
                     cmd=tuple(argv[len(guest.CTL):])
                     self.assertEqual(argv[:len(guest.CTL)],list(guest.CTL))
                     self.assertEqual((timeout,check,env,stdout,stderr),
-                                     (10,True,manager.env,subprocess.PIPE,subprocess.DEVNULL))
+                                     (20 if consent.exists() and cmd==start[1] else 10,True,manager.env,subprocess.PIPE,subprocess.DEVNULL))
                     actions.append(cmd)
                     if consent.exists():
                         self.assertEqual(cmd,start[len(actions)-1])
@@ -494,7 +522,7 @@ class Offline(unittest.TestCase):
                     guest.observe(manager,root,lambda p:types.SimpleNamespace(add=add),receipts.append,
                                   clock=lambda:now,sleep=sleep,utc_now=clock,diagnostic=phases.append)
                 mutated=(once[0],once[1],once[2]*2)
-                with patch.object(guest.subprocess,"run",side_effect=run), \
+                with patch.object(guest.time,"monotonic",return_value=0), patch.object(guest.subprocess,"run",side_effect=run), \
                      patch.object(guest,"read_counts",side_effect=[seed,once,mutated if case=="duplicate" else once]):
                     if case=="ok":
                         exercise()

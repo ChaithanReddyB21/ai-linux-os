@@ -150,13 +150,13 @@ jobs:
           echo 'PASS PINNED_PLASMA_CHECK' >&3
           gate=TIMER_HELPERS_SOURCE
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_overlay.py" > "$work/timer_overlay.py"
-          echo 'b65a52c203d54c6d7929cfedecf5b08e9b2cc8db4cb3119632182690f756197b  ../timer_overlay.py' | sha256sum --check --status
+          echo 'bc8f30a14d45f0d3137020fc5cbcad97d9dab5181b18089b1f5469543ab0cc2f  ../timer_overlay.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_login_ready.py.in" > "$work/timer_login_ready.py.in"
           echo 'eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  ../timer_login_ready.py.in' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/guest_timer_probe.py" > "$work/guest_timer_probe.py"
-          echo 'c6e340651f1497a0f73d1aa2287a911c79fc0905a88e54585029c945e3621ebe  ../guest_timer_probe.py' | sha256sum --check --status
+          echo 'cf0f2273e851a6e3ddbe2b7bdd68332a194e93a4e181e2513715731d8d655f28  ../guest_timer_probe.py' | sha256sum --check --status
           git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_timer_overlay.py" > "$work/test_timer_overlay.py"
-          echo '9fac26d7656031653264a4f63343de985697f62bb87e7675cc5b557a192978c3  ../test_timer_overlay.py' | sha256sum --check --status
+          echo '91fd028a4a71e693b1010fe6ef2bd65420da9f8b900f62522103703e58d1c040  ../test_timer_overlay.py' | sha256sum --check --status
           gate=TIMER_PAYLOAD_PREFLIGHT
           shape=$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -I -B "$work/timer_overlay.py" --preflight 3>&-)
           [[ "$shape" =~ ^PASS[[:space:]]STATIC_TIMER_OVERLAY[[:space:]]([1-9][0-9]{0,4})[[:space:]]NO_VM$ ]]
@@ -693,13 +693,13 @@ jobs:
           [[ -f "$work/plasma.py" && ! -L "$work/plasma.py" && -O "$work/plasma.py" ]]
           echo "e6635c6101056421fa12146d1ff98f1651009a4c0cbe5000e9e47592ca3d912d  $work/plasma.py" | sha256sum --check --status
           [[ -f "$work/timer_overlay.py" && ! -L "$work/timer_overlay.py" && -O "$work/timer_overlay.py" ]]
-          echo "b65a52c203d54c6d7929cfedecf5b08e9b2cc8db4cb3119632182690f756197b  $work/timer_overlay.py" | sha256sum --check --status
+          echo "bc8f30a14d45f0d3137020fc5cbcad97d9dab5181b18089b1f5469543ab0cc2f  $work/timer_overlay.py" | sha256sum --check --status
           [[ -f "$work/timer_login_ready.py.in" && ! -L "$work/timer_login_ready.py.in" && -O "$work/timer_login_ready.py.in" ]]
           echo "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  $work/timer_login_ready.py.in" | sha256sum --check --status
           [[ -f "$work/guest_timer_probe.py" && ! -L "$work/guest_timer_probe.py" && -O "$work/guest_timer_probe.py" ]]
-          echo "c6e340651f1497a0f73d1aa2287a911c79fc0905a88e54585029c945e3621ebe  $work/guest_timer_probe.py" | sha256sum --check --status
+          echo "cf0f2273e851a6e3ddbe2b7bdd68332a194e93a4e181e2513715731d8d655f28  $work/guest_timer_probe.py" | sha256sum --check --status
           [[ -f "$work/test_timer_overlay.py" && ! -L "$work/test_timer_overlay.py" && -O "$work/test_timer_overlay.py" ]]
-          echo "9fac26d7656031653264a4f63343de985697f62bb87e7675cc5b557a192978c3  $work/test_timer_overlay.py" | sha256sum --check --status
+          echo "91fd028a4a71e693b1010fe6ef2bd65420da9f8b900f62522103703e58d1c040  $work/test_timer_overlay.py" | sha256sum --check --status
           home=$(mktemp -d "$work/timer-home.XXXXXXXX")
           receipt=$(mktemp "$home/receipt.XXXXXXXX")
           gate=DUSK_TIMER_VM

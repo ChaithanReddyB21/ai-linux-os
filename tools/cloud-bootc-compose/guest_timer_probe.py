@@ -44,8 +44,7 @@ SERVICE_CONDITION SERVICE_TIMEOUT SERVICE_ABNORMAL_EXIT SERVICE_EXIT_NONZERO SER
 def quiet_reason(exc):
     if isinstance(exc,Blocked) and len(exc.args)==1:
         x=exc.args[0]
-        if type(x) is str and x in DIAG_REASONS:
-            return x
+        if type(x) is str and x in DIAG_REASONS: return x
     for kind,label in ((subprocess.TimeoutExpired,"QUERY_TIMEOUT"),
             (subprocess.CalledProcessError,"QUERY_FAILED"),(KeyboardInterrupt,"INTERRUPTED"),
             ((OSError,KeyError,UnicodeError),"INPUT_UNAVAILABLE")):
@@ -77,9 +76,9 @@ def read(path, *, owner, bound=400000):
     return body
 
 
-def cmd(arguments, env=None):
+def cmd(arguments, env=None, *, timeout=10):
     out=subprocess.run(
-        arguments, timeout=10, check=True, env=env or {"PATH":"/usr/bin:/bin","LANG":"C"},
+        arguments, timeout=timeout, check=True, env=env or {"PATH":"/usr/bin:/bin","LANG":"C"},
         stdout=subprocess.PIPE,stderr=subprocess.DEVNULL).stdout
     need(len(out)<32768,"COMMAND_OUTPUT")
     return out.decode().strip()
@@ -110,8 +109,7 @@ def exact_login(nonce, diagnostic=lambda phase: None):
     need(cmd(["/usr/bin/systemd-detect-virt","--vm"]) in ("kvm","qemu")
          and Path("/run/ostree-booted").is_file()
          and ENFORCE.read_text().strip()=="1", "VM_ENFORCING")
-    cap=[x.split()[-1] for x in Path("/proc/self/status").read_text().splitlines()
-           if x.startswith("CapEff:")]
+    cap=[x.split()[-1] for x in Path("/proc/self/status").read_text().splitlines() if x.startswith("CapEff:")]
     need(len(cap)==1 and int(cap[0],16)==0, "NONADMIN")
     boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     parsed=UUID(boot)
@@ -147,8 +145,7 @@ def exact_login(nonce, diagnostic=lambda phase: None):
          and loopback_only(Path("/proc/self/net/dev").read_text())
          and loopback_only((proc/"net/dev").read_text()), "LOOPBACK_ONLY")
     home=Path(entry.pw_dir).resolve(strict=True)
-    need(str(home) in homes
-         and home.lstat().st_uid==uid, "DISPOSABLE_HOME")
+    need(str(home) in homes and home.lstat().st_uid==uid, "DISPOSABLE_HOME")
     return uid, boot, seat, p["MainPID"], rt, home
 
 
@@ -159,11 +156,9 @@ def check_units(service_pin,timer_pin):
         need(sha256(raw).hexdigest()==pin, "PINNED_USER_UNIT")
         lines=contents[name]=raw.decode().splitlines()
         need(lines.count("ConditionPathExists=%S/ai-linux-os/"+CONSENT)==1,"REQUIRED_CONSENT")
-    need("OnCalendar=minutely" in contents[TIMER] and "Type=oneshot" in contents[SERVICE],
-         "EXPECTED_SCHEDULER")
+    need("OnCalendar=minutely" in contents[TIMER] and "Type=oneshot" in contents[SERVICE], "EXPECTED_SCHEDULER")
     entries = [row.split("=",1)[1] for row in contents[SERVICE] if row.startswith("ExecStart=")]
-    command = ["/usr/bin/env","-i","/usr/bin/ai-linux-os","--state-dir",
-               "%S/ai-linux-os","run-due","--quiet"]
+    command = ["/usr/bin/env","-i","/usr/bin/ai-linux-os","--state-dir", "%S/ai-linux-os","run-due","--quiet"]
     need(len(entries)==1 and shlex.split(entries[0])==command, "QUIET_UNIT_ENTRY")
 
 
@@ -172,8 +167,7 @@ class Manager:
         self.uid,_,_,_,runtime,home=ident
         self.home=home
         self.stamp=None
-        self.env={
-            "PATH":"/usr/bin:/bin","LANG":"C","HOME":str(home),"XDG_RUNTIME_DIR":str(runtime),
+        self.env={ "PATH":"/usr/bin:/bin","LANG":"C","HOME":str(home),"XDG_RUNTIME_DIR":str(runtime),
             "DBUS_SESSION_BUS_ADDRESS":"unix:path="+str(runtime/"bus")}
 
     def show(self, unit, *keys):
@@ -182,22 +176,17 @@ class Manager:
     def members(self, unit, interface, props):
         encoded = unit.replace("-","_2d").replace(".","_2e")
         raw = cmd(["/usr/bin/busctl","--user","get-property","org.freedesktop.systemd1",
-            "/org/freedesktop/systemd1/unit/"+encoded,
-            "org.freedesktop.systemd1."+interface,*props],self.env)
+            "/org/freedesktop/systemd1/unit/"+encoded, "org.freedesktop.systemd1."+interface,*props],self.env)
         rows = raw.splitlines()
-        need(len(rows)==len(props) and all(re.fullmatch("[ti] [0-9]+",s) for s in rows),
-             "TYPED_SYSTEMD_PROPERTIES")
+        need(len(rows)==len(props) and all(re.fullmatch("[ti] [0-9]+",s) for s in rows), "TYPED_SYSTEMD_PROPERTIES")
         return tuple(int(s.split()[1]) for s in rows)
 
     def state_dir(self):
         text = cmd([*CTL,"show-environment"],self.env)
-        for key, suffix in (("XDG_STATE_HOME",".local/state"),
-                            ("XDG_DATA_HOME",".local/share")):
-            selected=[line.split("=",1)[1] for line in text.splitlines()
-                      if line.startswith(key+"=")]
+        for key, suffix in (("XDG_STATE_HOME",".local/state"), ("XDG_DATA_HOME",".local/share")):
+            selected=[line.split("=",1)[1] for line in text.splitlines() if line.startswith(key+"=")]
             need(len(selected)<=1,"MANAGER_STATE_ENV")
-            if selected:
-                need(Path(selected[0]).resolve(strict=True)==self.home/suffix,"MANAGER_STATE_ENV")
+            if selected: need(Path(selected[0]).resolve(strict=True)==self.home/suffix,"MANAGER_STATE_ENV")
         self.stamp=self.home/".local/share/systemd/timers"/("stamp-"+TIMER)
         need(not os.path.lexists(self.stamp),"FRESH_TIMER_STAMP")
         return self.home/".local/state/ai-linux-os"
@@ -234,34 +223,35 @@ class Manager:
              {"ActiveState":"inactive","UnitFileState":"disabled"},reason or "CLEAN_TIMER")
         need(self.show(SERVICE,"ActiveState")=={"ActiveState":"inactive"},reason or "CLEAN_SERVICE")
 
-    def turn_on(self,d):
-        d("ACT")
-        cmd([*CTL,"enable","--no-reload",TIMER],self.env)
-        d("RELOAD")
-        cmd([*CTL,"daemon-reload"],self.env)
-        d("START")
-        cmd([*CTL,"start",TIMER],self.env)
+    def turn_on(self,d,*,clock=None):
+        clock=clock or time.monotonic
+        t=clock()
+        for phase,args,span,cap in (("ACT",("enable","--no-reload",TIMER),10,10),
+                ("RELOAD",("daemon-reload",),20,20),("START",("start",TIMER),30,10)):
+            d(phase)
+            argv=[*CTL,*args]
+            now=clock()
+            end=min(t+span,now+cap)
+            if end>now:
+                cmd(argv,self.env,timeout=end-now)
+                if clock()<end: continue
+            raise subprocess.TimeoutExpired(argv,max(0,end-now))
 
     def turn_off(self):
         def run(reason,*args):
-            try:
-                cmd([*CTL,*args],self.env)
-            except subprocess.CalledProcessError:
-                raise Blocked(reason) from None
+            try: cmd([*CTL,*args],self.env)
+            except subprocess.CalledProcessError: raise Blocked(reason) from None
         first=None
         for args in (("CLEAN_TIMER_STOP","stop",TIMER),("CLEAN_STOP","stop",SERVICE),
                      ("CLEAN_DISABLE","disable","--no-reload",TIMER),("CLEAN_DISABLE","daemon-reload")):
-            try:
-                run(*args)
+            try: run(*args)
             except (Exception,KeyboardInterrupt) as e:
                 if first is None: first=e
-        if first is not None:
-            raise first
+        if first is not None: raise first
         self.check_off()
         if self.stamp is not None and os.path.lexists(self.stamp):
             s=self.stamp.lstat()
-            need(stat.S_ISREG(s.st_mode) and s.st_uid==self.uid and s.st_nlink==1,
-                 "CLEAN_TIMER_STAMP")
+            need(stat.S_ISREG(s.st_mode) and s.st_uid==self.uid and s.st_nlink==1, "CLEAN_TIMER_STAMP")
             run("CLEAN_STAMP","clean","--what=state",TIMER)
             need(not os.path.lexists(self.stamp),"CLEAN_STAMP_LEFT")
 
@@ -270,8 +260,7 @@ class Manager:
 
     def invocation(self):
         first,end,code,status = self.members(SERVICE,"Service",
-             ["ExecMainStartTimestampMonotonic","ExecMainExitTimestampMonotonic",
-              "ExecMainCode","ExecMainStatus"])
+             ["ExecMainStartTimestampMonotonic","ExecMainExitTimestampMonotonic", "ExecMainCode","ExecMainStatus"])
         results=self.show(SERVICE,"Result","ConditionResult")
         return Invocation(first,end,code,status,results["Result"],results["ConditionResult"])
 
@@ -281,11 +270,9 @@ class Manager:
             try:
                 if p.stat().st_uid!=self.uid: continue
                 args=(p/"cmdline").read_bytes().split(b"\0")
-            except (ProcessLookupError,FileNotFoundError):
-                continue
+            except (ProcessLookupError,FileNotFoundError): continue
             workbench = (b"-m" in args and b"aios" in args) or b"/usr/bin/ai-linux-os" in args
-            need(not workbench or (b"run-due" in args and b"--quiet" in args),
-                 "WORKBENCH_ACTIVE")
+            need(not workbench or (b"run-due" in args and b"--quiet" in args), "WORKBENCH_ACTIVE")
 
 
 @dataclass(frozen=True)
@@ -298,8 +285,7 @@ class Invocation:
     condition:str
 
 
-def wait_epoch(manager, threshold, previous=0, *, clock=time.monotonic,
-               sleep=time.sleep, max_wait=MAX_WAIT):
+def wait_epoch(manager, threshold, previous=0, *, clock=time.monotonic, sleep=time.sleep, max_wait=MAX_WAIT):
     until=clock()+max_wait
     edge=False
     while clock()<until:
@@ -325,8 +311,7 @@ def wait_epoch(manager, threshold, previous=0, *, clock=time.monotonic,
 def state_guards(path,uid):
     s=path.lstat()
     need(path.resolve(strict=True)==path and stat.S_ISDIR(s.st_mode) and s.st_uid==uid
-         and stat.S_IMODE(s.st_mode)==0o700 and not list(path.iterdir()),
-         "FRESH_PRIVATE_STATE")
+         and stat.S_IMODE(s.st_mode)==0o700 and not list(path.iterdir()), "FRESH_PRIVATE_STATE")
 
 
 def read_counts(db):
@@ -352,16 +337,14 @@ def cleanup(manager,state,armed):
             (state/CONSENT).unlink()
             revoked=True
         finally:
-            try:
-                manager.turn_off()
+            try: manager.turn_off()
             finally:
                 need(revoked,"CLEAN_REVOKE")
     entries={p.name for p in state.iterdir()}
     need(entries <= {DB}, "CLEAN_EXTRA")
     if DB in entries:
         s=db.lstat()
-        need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_uid==os.geteuid(),
-             "CLEAN_SQLITE_STATE")
+        need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_uid==os.geteuid(), "CLEAN_SQLITE_STATE")
         db.unlink()
     need(not list(state.iterdir()),"CLEAN_PRIVATE_STATE")
 
@@ -380,8 +363,7 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
     wall_ref,mono_ref=utc_now(),clock()
     def checked_clock():
         now=clock()
-        need(abs((utc_now()-wall_ref).total_seconds()-(now-mono_ref)) <= 5,
-             "REALTIME_STEPPED")
+        need(abs((utc_now()-wall_ref).total_seconds()-(now-mono_ref)) <= 5, "REALTIME_STEPPED")
         return now
     due=(wall_ref-timedelta(minutes=5)).replace(second=0,microsecond=0)
     label=due.strftime("%H:%M")
@@ -418,10 +400,8 @@ def observe(manager,state,store,announce,*, clock=time.monotonic,sleep=time.slee
         need(read_counts(db)==once,"SECOND_TIMER_DUPLICATE")
         announce("TIMER_SECOND_UNIQUE")
     except BaseException as prior:
-        try:
-            cleanup(manager,state,armed)
-        except BaseException as error:
-            raise prior from error
+        try: cleanup(manager,state,armed)
+        except BaseException as error: raise prior from error
         raise
     track("CLEANUP")
     cleanup(manager,state,armed)
@@ -451,8 +431,7 @@ def main(args):
         state=manager.state_dir()
         need(state.is_relative_to(home),"PRIVATE_HOME")
         state_guards(state,uid)
-        def announce(stage):
-            print("DUSK-TIMER:"+nonce+":"+stage,flush=True)
+        def announce(stage): print("DUSK-TIMER:"+nonce+":"+stage,flush=True)
         announce("EXISTING_LOCAL_MANAGER")
         observe(manager,state,routines.RoutineStore,announce,diagnostic=note)
         note("FINAL_IDENTITY")
