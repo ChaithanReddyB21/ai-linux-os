@@ -188,7 +188,7 @@ class Offline(unittest.TestCase):
             ("SEED","SEED_STATE",13,"SEED"),("FIRST_AUDIT","FIRST_TIMER_POST",14,"FIRST_EPOCH_SQLITE_ROWS"),
             ("ENABLE","TIMER_LINK_TRIGGERED_BY",14,"FIRST_EPOCH_LINK_TRIGGERED_BY"),
             ("ENABLE","TIMED_UNIT_FAILED",14,"FIRST_EPOCH_LINK_STATE"),
-            ("SECOND_EPOCH","TIMER_EDGE_MISSING",15,"SECOND_EPOCH"),
+            ("SECOND_EPOCH","TIMER_EDGE_MISSING",15,"SECOND_EPOCH_EDGE_MISSING"),
             ("CLEANUP","CLEAN_SQLITE_STATE",13,"CLEANUP_DATABASE"),
             ("FINAL_IDENTITY","SAME_MANAGER_ENFORCING",17,"CLEANUP_IDENTITY"),
         ]:
@@ -331,6 +331,56 @@ class Offline(unittest.TestCase):
             misplaced=f"DUSK-TIMER-DIAG:{NONCE}:{pair}\n".encode()
             with self.assertRaisesRegex(a.Rejected,"^FIRST_EPOCH$"):
                 a.markers(prefix+misplaced+reject,NONCE)
+
+    def test_second_details_require_first_audit_and_exact_terminal_rejection(self):
+        stages=self.markers()
+        guest=self.pinned_guest()
+        reject=f"DUSK-PROBE:{NONCE}:REJECT\n".encode()
+        cases=(
+            ("SECOND_EPOCH","TIMER_EDGE_MISSING","EDGE_MISSING"),
+            ("SECOND_EPOCH","SERVICE_EXIT_MISSING","SERVICE_EXIT_MISSING"),
+            ("SECOND_EPOCH","QUERY_TIMEOUT","WAIT_QUERY_TIMEOUT"),
+            ("SECOND_EPOCH","QUERY_FAILED","WAIT_QUERY_FAILED"),
+            ("SECOND_EPOCH","SYSTEMD_PROPERTIES","WAIT_SHAPE"),
+            ("SECOND_EPOCH","TYPED_SYSTEMD_PROPERTIES","WAIT_SHAPE"),
+            ("SECOND_EPOCH","INPUT_UNAVAILABLE","WAIT_IO"),
+            ("SECOND_EPOCH","NOT_MINUTELY","INTERVAL"),
+            ("SECOND_EPOCH","REALTIME_STEPPED","CLOCK"),
+            ("SECOND_EPOCH","WORKBENCH_ACTIVE","WORKBENCH_OPEN"),
+            ("SECOND_EPOCH","SERVICE_CONDITION","SERVICE_CONDITION"),
+            ("SECOND_EPOCH","SERVICE_TIMEOUT","SERVICE_TIMEOUT"),
+            ("SECOND_EPOCH","SERVICE_ABNORMAL_EXIT","SERVICE_ABNORMAL_EXIT"),
+            ("SECOND_EPOCH","SERVICE_EXIT_NONZERO","SERVICE_EXIT_NONZERO"),
+            ("SECOND_EPOCH","SERVICE_RECEIPT_OTHER","SERVICE_RECEIPT_OTHER"),
+            ("SECOND_AUDIT","SQLITE_INTEGRITY","SQLITE_INTEGRITY"),
+            ("SECOND_AUDIT","SECOND_TIMER_DUPLICATE","SQLITE_ROWS"),
+            ("SECOND_AUDIT","UNCLASSIFIED","AUDIT_ERROR"),
+        )
+        self.assertEqual(a.SECOND_DETAIL,{(p,r):"SECOND_EPOCH_"+s for p,r,s in cases})
+        for phase,reason,suffix in cases:
+            label="SECOND_EPOCH_"+suffix
+            self.assertIn(label,a.LABELS)
+            diagnostic=io.StringIO()
+            with contextlib.redirect_stdout(diagnostic):
+                guest.emit_diagnostic(NONCE,phase,guest.Blocked(reason))
+            row=diagnostic.getvalue().encode("ascii")
+            self.assertEqual(row,f"DUSK-TIMER-DIAG:{NONCE}:{phase}:{reason}\n".encode())
+            for n in range(len(stages)+1):
+                prefix=b"".join(stage+b"\n" for stage in stages[:n])
+                exact=prefix+row+reject
+                for raw in (exact,exact.replace(b"\n",b"\r\n"),prefix+row,exact+b"tail",
+                            exact[:-1],exact+reject,prefix+row+row+reject,
+                            exact.replace(row,row.replace(NONCE.encode(),b"b"*32)),
+                            exact.replace(reject,reject.replace(NONCE.encode(),b"c"*32))):
+                    with self.subTest(phase=phase,reason=reason,n=n),self.assertRaises(a.Rejected) as got:
+                        a.markers(raw,NONCE)
+                    self.assertEqual(got.exception.args==(label,),
+                                     n==15 and raw in (exact,exact.replace(b"\n",b"\r\n")))
+        prefix=b"\n".join(stages[:15])+b"\n"
+        self.assertEqual(a.transcript(prefix+reject,NONCE),"SECOND_EPOCH")
+        for phase,reason in (("SECOND_AUDIT","WORKBENCH_ACTIVE"),("SECOND_EPOCH","SQLITE_INTEGRITY")):
+            row=f"DUSK-TIMER-DIAG:{NONCE}:{phase}:{reason}\n".encode()
+            self.assertEqual(a.transcript(prefix+row+reject,NONCE),"SECOND_EPOCH")
 
     def test_cleanup_detail_is_terminal_bounded_and_failure_only(self):
         guest=self.pinned_guest()

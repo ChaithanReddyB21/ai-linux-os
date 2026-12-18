@@ -110,6 +110,27 @@ FIRST_DETAIL = {
     ("FIRST_AUDIT", "FIRST_TIMER_POST"): "FIRST_EPOCH_SQLITE_ROWS",
     ("FIRST_AUDIT", "UNCLASSIFIED"): "FIRST_EPOCH_AUDIT_ERROR",
 }
+# Failure-only details from the existing guest, strictly after the first SQLite audit.
+SECOND_DETAIL = {
+    ("SECOND_EPOCH", "TIMER_EDGE_MISSING"): "SECOND_EPOCH_EDGE_MISSING",
+    ("SECOND_EPOCH", "SERVICE_EXIT_MISSING"): "SECOND_EPOCH_SERVICE_EXIT_MISSING",
+    ("SECOND_EPOCH", "QUERY_TIMEOUT"): "SECOND_EPOCH_WAIT_QUERY_TIMEOUT",
+    ("SECOND_EPOCH", "QUERY_FAILED"): "SECOND_EPOCH_WAIT_QUERY_FAILED",
+    ("SECOND_EPOCH", "SYSTEMD_PROPERTIES"): "SECOND_EPOCH_WAIT_SHAPE",
+    ("SECOND_EPOCH", "TYPED_SYSTEMD_PROPERTIES"): "SECOND_EPOCH_WAIT_SHAPE",
+    ("SECOND_EPOCH", "INPUT_UNAVAILABLE"): "SECOND_EPOCH_WAIT_IO",
+    ("SECOND_EPOCH", "NOT_MINUTELY"): "SECOND_EPOCH_INTERVAL",
+    ("SECOND_EPOCH", "REALTIME_STEPPED"): "SECOND_EPOCH_CLOCK",
+    ("SECOND_EPOCH", "WORKBENCH_ACTIVE"): "SECOND_EPOCH_WORKBENCH_OPEN",
+    ("SECOND_EPOCH", "SERVICE_CONDITION"): "SECOND_EPOCH_SERVICE_CONDITION",
+    ("SECOND_EPOCH", "SERVICE_TIMEOUT"): "SECOND_EPOCH_SERVICE_TIMEOUT",
+    ("SECOND_EPOCH", "SERVICE_ABNORMAL_EXIT"): "SECOND_EPOCH_SERVICE_ABNORMAL_EXIT",
+    ("SECOND_EPOCH", "SERVICE_EXIT_NONZERO"): "SECOND_EPOCH_SERVICE_EXIT_NONZERO",
+    ("SECOND_EPOCH", "SERVICE_RECEIPT_OTHER"): "SECOND_EPOCH_SERVICE_RECEIPT_OTHER",
+    ("SECOND_AUDIT", "SQLITE_INTEGRITY"): "SECOND_EPOCH_SQLITE_INTEGRITY",
+    ("SECOND_AUDIT", "SECOND_TIMER_DUPLICATE"): "SECOND_EPOCH_SQLITE_ROWS",
+    ("SECOND_AUDIT", "UNCLASSIFIED"): "SECOND_EPOCH_AUDIT_ERROR",
+}
 CLEANUP_DETAIL = {
     "CLEAN_REVOKE": "CLEANUP_REVOKE",
     # Both stopping the timer and removing its enable link are deactivation.
@@ -142,7 +163,7 @@ LABELS = frozenset(("HOST", "BOOT_SETUP", "WATCHER", "USER_MANAGER", "ADMISSION"
                     "FIRST_EPOCH", "SECOND_EPOCH", "CLEANUP", "QMP", "DISK", "MALFORMED",
                     "SERIAL_SETUP", "SERIAL_WATCHER", "SERIAL_PROBE", "SERIAL_LIMIT", "SERIAL_READ")) \
     | frozenset(ADMISSION_DETAIL.values()) | frozenset(FIRST_DETAIL.values()) \
-    | frozenset(CLEANUP_DETAIL.values()) | frozenset(CLEANUP_TIMEOUT.values()) | {"CLEANUP_IDENTITY"}
+    | frozenset(SECOND_DETAIL.values()) | frozenset(CLEANUP_DETAIL.values()) | frozenset(CLEANUP_TIMEOUT.values()) | {"CLEANUP_IDENTITY"}
 PREFIXES = (b"DUSKDESK:", b"DUSK-WATCH:", b"DUSK-PROBE:", b"DUSK-TIMER:", b"DUSK-TIMER-DIAG:")
 DIAG = {
     "LOGIN": "USER_MANAGER", "USER_MANAGER": "USER_MANAGER",
@@ -371,6 +392,8 @@ def transcript(data,nonce):
                 # Refine only complete, nonce-bound terminal rejections.
                 if phase=="FIRST_EPOCH" and not tail:
                     return FIRST_DETAIL.get((m[1].decode("ascii"),m[2].decode("ascii")),phase)
+                if phase=="SECOND_EPOCH" and not tail:
+                    return SECOND_DETAIL.get((m[1].decode("ascii"),m[2].decode("ascii")),phase)
                 if m[1]==b"TIMER_ADMISSION" and not tail:
                     return ADMISSION_DETAIL.get(m[2].decode("ascii"),phase)
                 return phase
