@@ -140,6 +140,9 @@ class AgentDeskTest(unittest.TestCase):
         self.assertEqual(desk.status()["owner"], "human")
         self.assertRaises(DeskError, desk.grant_agent)
         self.assertRaises(DeskError, desk.send, old, GuestInput(2, "tab"))
+        # Even the current human lease cannot replay the prior epoch's frame.
+        with self.assertRaisesRegex(DeskError, "stale frame"):
+            desk.send(human, GuestInput(1, "escape"))
         desk.send(human, GuestInput(2, "escape"))
         desk.release()
         new = desk.grant_agent()
@@ -186,6 +189,86 @@ class AgentDeskTest(unittest.TestCase):
         guest.send = original
         desk.send(human, GuestInput(3, "tab"))
         self.assertEqual(guest.inputs[0][0], human.epoch)
+
+    def test_release_during_blocked_input_requires_a_fresh_grant(self):
+        desk, guest = self.create(timeout=2)
+        desk.start()
+        agent = desk.grant_agent()
+        active = threading.Event()
+        original_send = guest.send
+        original_fence = guest.fence
+        dispatch = []
+
+        def blocked_send(epoch, event, deadline, cancelled):
+            dispatch.append(("send", epoch, event.frame_id))
+            active.set()
+            if not cancelled.wait(3):
+                return False
+            original_send(epoch, event, deadline, cancelled)
+            return True  # The broker must still deny a stale ACK.
+
+        def traced_fence(epoch, owner, expiry, deadline, cancelled):
+            dispatch.append(("fence", epoch, owner))
+            return original_fence(epoch, owner, expiry, deadline, cancelled)
+
+        guest.send, guest.fence = blocked_send, traced_fence
+        finish = self.pending(desk.send, agent, GuestInput(1, "tab"))
+        self.assertTrue(active.wait(1))
+        desk.release()
+        finish()
+        paused = desk.status()
+        self.assertEqual((paused["state"], paused["owner"]), ("ready", "none"))
+        self.assertGreater(paused["epoch"], agent.epoch)
+        self.assertRaises(DeskError, desk.send, agent, GuestInput(2, "up"))
+        self.assertEqual(dispatch, [("send", agent.epoch, 1), ("fence", paused["epoch"], "none")])
+        self.assertEqual(guest.inputs, [])
+        self.assertEqual(guest.closes, 0)
+
+        guest.send = original_send
+        resumed = desk.grant_agent()
+        self.assertGreater(resumed.epoch, paused["epoch"])
+        self.assertRaises(DeskError, desk.send, agent, GuestInput(2, "up"))
+        desk.send(resumed, GuestInput(2, "up"))
+        self.assertEqual(guest.inputs, [(resumed.epoch, GuestInput(2, "up"))])
+
+    def test_stop_aborts_blocked_input_without_waiting_for_its_ack(self):
+        desk, guest = self.create(timeout=2)
+        desk.start()
+        agent = desk.grant_agent()
+        active = threading.Event()
+        allow_reply = threading.Event()
+        self.addCleanup(allow_reply.set)
+        dispatch = []
+        final_write = []
+        original_send = guest.send
+
+        def blocked_send(epoch, event, deadline, cancelled):
+            dispatch.append((epoch, event))
+            active.set()
+            if not allow_reply.wait(3):
+                return False
+            final_write.append((cancelled.is_set(), guest.closed.is_set()))
+            original_send(epoch, event, deadline, cancelled)
+            return True  # A stale positive ACK still cannot revive the send.
+
+        guest.send = blocked_send
+        finish = self.pending(desk.send, agent, GuestInput(1, "tab"))
+        self.assertTrue(active.wait(1))
+        try:
+            stopped = desk.stop()
+            self.assertEqual((stopped["state"], stopped["owner"]), ("stopped", "none"))
+            self.assertTrue(guest.closed.is_set(), "Stop queued behind a blocked send")
+            self.assertEqual(final_write, [], "The adapter replied before Stop returned")
+            self.assertRaises(DeskError, desk.send, agent, GuestInput(2, "tab"))
+            self.assertRaises(DeskError, desk.takeover)
+        finally:
+            allow_reply.set()
+        finish()
+        self.assertEqual(final_write, [(True, True)])
+        self.assertEqual(dispatch, [(agent.epoch, GuestInput(1, "tab"))])
+        self.assertEqual(guest.inputs, [])
+        self.assertEqual(desk.status(), stopped)
+        self.assertEqual(guest.closes, 1)
 
     def test_stop_during_open_or_transfer_cannot_be_undone_by_late_reply(self):
         for phase in ("open", "fence"):
