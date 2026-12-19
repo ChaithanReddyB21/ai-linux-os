@@ -293,15 +293,16 @@ class Invocation:
     condition:str
 
 def wait_epoch(manager, threshold, previous=0, *, clock=time.monotonic, sleep=time.sleep, max_wait=MAX_WAIT):
+  m=manager
   until=clock()+max_wait
   edge=False
   while clock()<until:
-    manager.workbench_closed()
-    tick=manager.trigger()
-    if tick>max(threshold,previous):
+    m.workbench_closed()
+    tick=m.trigger()
+    if tick>max(threshold,previous) and clock()<until:
       edge=True
-      e=manager.invocation()
-      if manager.trigger()==tick and tick<=e.start<=e.exit:
+      e=m.invocation()
+      if m.trigger()==tick and clock()<until and tick<=e.start<=e.exit:
         c,r=e.condition,e.result
         need(c!="no","SERVICE_CONDITION")
         need(c=="yes","SERVICE_RECEIPT_OTHER")

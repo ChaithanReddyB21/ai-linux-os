@@ -858,6 +858,43 @@ class Offline(unittest.TestCase):
                     calls=["trigger","typed","result","trigger"]
                     self.assertEqual(reads,calls*(2 if reason=="SERVICE_EXIT_MISSING" else 1))
 
+    def test_epoch_deadline_applies_to_completed_reads_in_both_epochs(self):
+        g=self.pinned_guest()
+        self.assertEqual(g.MAX_WAIT,155)
+        origin=1000.
+        threshold=int((origin-61)*1_000_000)
+        tick=int((origin+154)*1_000_000)
+        receipt=g.Invocation(tick,tick+1,1,0,"success","yes")
+        stages=("closed","trigger","invocation","stable")
+        for previous in (0,int((origin-60)*1_000_000)):
+            for slow,stage in enumerate(stages):
+                for finish in (154.999,155.,155.5):
+                    with self.subTest(previous=previous,stage=stage,finish=finish):
+                        now=[origin]
+                        calls=[]
+                        def read(label,result):
+                            self.assertEqual(label,stages[len(calls)])
+                            calls.append(label)
+                            now[0]=origin+(finish if len(calls)>slow else 154.5)
+                            return result
+                        m=types.SimpleNamespace(
+                            workbench_closed=lambda: read("closed",None),
+                            trigger=lambda: read("trigger" if len(calls)==1 else "stable",tick),
+                            invocation=lambda: read("invocation",receipt))
+                        def sleep(step):
+                            now[0]+=step
+                        def run():
+                            return g.wait_epoch(m,threshold,previous,clock=lambda:now[0],sleep=sleep)
+                        if finish<g.MAX_WAIT:
+                            self.assertEqual(run(),tick)
+                            self.assertEqual(calls,list(stages))
+                        else:
+                            reason="TIMER_EDGE_MISSING" if slow<2 else "SERVICE_EXIT_MISSING"
+                            with self.assertRaises(g.Blocked) as blocked:
+                                run()
+                            self.assertEqual(g.quiet_reason(blocked.exception),reason)
+                            self.assertEqual(calls,list(stages[:2] if slow<2 else stages))
+
     def test_guest_exact_relationships_without_loading_or_starting_units(self):
         guest = self.pinned_guest()
         manager = object.__new__(guest.Manager)

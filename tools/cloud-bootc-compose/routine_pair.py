@@ -18,8 +18,8 @@ import types
 
 
 HERE = Path(__file__).resolve().parent
-BOOT_SHA = "380b5337df0fd7813bd497837671ab2b01bd072d421ebc0533ccbf601f19735d"
-GUEST_SHA = "a2ca328f6498d54ae5f6480e65910afb79e82b608a815f28d7ae4e7a6d129160"
+BOOT_SHA = "1043447fa4b21fae1108f4dd4ee1bce01a066974d258285b231cfba41c7944c6"
+GUEST_SHA = "e96cb1cf05c2d6e1f9a163ef26485231ea098349470f462d0595aa56bf371be1"
 UNIT = "systemd.extra-unit.dusk-check.service"
 ANCHOR = 'emit("BOOT:" + boot)\n'
 LABEL = "DUSK-ROUTINE:"

@@ -48,6 +48,8 @@ class LayerTest(unittest.TestCase):
                             "translucent/widgets/panel-background.svg",
                             "solid/widgets/panel-background.svg", "opaque/widgets/panel-background.svg")},
             "desktop/plasma/ai-linux-os-agent-desk.desktop": "usr/share/applications/ai-linux-os-agent-desk.desktop",
+            "desktop/plasma/ai-linux-os-add-today.desktop": "usr/share/applications/ai-linux-os-add-today.desktop",
+            "desktop/plasma/ai-linux-os-add-today.py": "usr/libexec/ai-linux-os-add-today.py",
             "desktop/plasma/layout.js": "usr/share/ai-linux-os/dusk/layout.js",
             "desktop/plasma/Dusk.png": "usr/share/ai-linux-os/dusk/Dusk.png",
         }
@@ -85,7 +87,8 @@ class LayerTest(unittest.TestCase):
         self.assertEqual(layer.extractfile(icon[1:]).read(),
                          layer.extractfile("usr/lib/ai-linux-os/ui/mark.svg").read())
         for name, groups in (("ai-linux-os", ("Desktop Entry", "Desktop Action AgentDesk")),
-                             ("ai-linux-os-agent-desk", ("Desktop Entry",))):
+                             ("ai-linux-os-agent-desk", ("Desktop Entry",)),
+                             ("ai-linux-os-add-today", ("Desktop Entry",))):
             entry = configparser.ConfigParser(interpolation=None)
             entry.read_string(layer.extractfile(f"usr/share/applications/{name}.desktop").read().decode())
             for group in groups:
