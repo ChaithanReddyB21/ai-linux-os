@@ -71,6 +71,14 @@ section {min-width:0}
 .section-title {margin-bottom:.8rem;justify-content:space-between;flex-wrap:wrap;gap:.25rem}
 .panel {border:1px solid var(--line);background:var(--surface);border-radius:.9rem;list-style:none;padding:0}
 .panel>*+* {border-top:1px solid var(--line)}
+.brief {padding:1rem 1.1rem;display:grid;gap:.65rem}
+.brief>*+* {border-top:0}
+.brief-lead,.brief-title {color:var(--text);font-weight:600}
+.brief-label {margin-top:.25rem}
+.brief-list {list-style:none;padding:0}
+.brief-list li {display:grid;grid-template-columns:4rem minmax(0,1fr);gap:.6rem;padding:.5rem 0;border-top:1px solid var(--line)}
+.brief-time {font-variant-numeric:tabular-nums;color:var(--accent)}
+.brief-manage {justify-self:start;display:inline-flex;align-items:center;min-height:1.75rem}
 .empty {padding:2rem 1.5rem;display:grid;justify-items:center;gap:.48rem;text-align:center}
 .empty p {max-width:36ch;font-size:.9rem}
 .badge {padding:.62rem;background:var(--soft);border-radius:.75rem;color:var(--accent);display:inline-flex;align-items:center}

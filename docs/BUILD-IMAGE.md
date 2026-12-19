@@ -15,10 +15,10 @@ Run from the repository root. Substitute `python3` for `python` on Linux.
 
 ## 2. Pinned inputs and build contract
 
-The [Fedora Kinoite registry](https://quay.io/repository/fedora/fedora-kinoite?tab=tags) reported the following **2026-12-14** snapshot for tag 45:
+The [Fedora Kinoite registry](https://quay.io/repository/fedora/fedora-kinoite?tab=tags) reported the following **2026-12-18** snapshot for tag 45:
 
-- Version 45.20261214.0. Multi-platform index: `sha256:6f643008131e50b1262e71ad95a5cec1d8cbbd94b0e740ba51ff9d3583fa393d`.
-- Pinned linux/amd64 child: `sha256:447a48a902055630daa595912468d04172439470fcb0c6ecb3560c5f47a6496a` ([manifest](https://quay.io/api/v1/repository/fedora/fedora-kinoite/manifest/sha256:447a48a902055630daa595912468d04172439470fcb0c6ecb3560c5f47a6496a)). Registry labels: containers.bootc=1 and ostree.bootable=true. Reported packages include bootc 1.17.1, kernel 7.3.8, Plasma 6.8.4, Python 3.15.2, Firefox and tzdata. These are metadata checks, not boot evidence.
+- Version 45.20261218.0. Multi-platform index: `sha256:253f45442e04bb400177d29622c46df3e111e2dd34786740016596056741e382`.
+- Pinned linux/amd64 child: `sha256:0c66daa29de8808d3c6c17558c507e7285dc115be39da0fd0a8439a31a2453d2` ([manifest](https://quay.io/api/v1/repository/fedora/fedora-kinoite/manifest/sha256:0c66daa29de8808d3c6c17558c507e7285dc115be39da0fd0a8439a31a2453d2)). Registry labels: containers.bootc=1 and ostree.bootable=true. The config digest is `sha256:d646d6a69e53788a189e43063ef6a9e4f1c4ffd8b10f1703804a4c657c0cb22a`. The index, child manifest and config bytes match their digests. The previous 45.20261217.0 child (`sha256:8c4be115cb335463e061941513430a470d7813fc005a56c21385bcae10f40ba3`) returned HTTP 404 `MANIFEST_UNKNOWN` on December 18. These registry checks do not verify signatures, a full pull or a boot.
 
 The digest identifies exact input bytes; it does not authenticate the publisher. Refresh deliberately: verify the supported Fedora version, registry origin, signatures, amd64 digest and bootc labels first, update the FROM line, then rerun every gate. Never silently fall back to a rolling tag. There is no package-manager install step inside the derivative.
 

@@ -1,0 +1,21 @@
+[Unit]
+Description=Dusk local routine tick
+ConditionUser=!root
+ConditionPathExists=%S/ai-linux-os/background-routines.enabled
+
+[Service]
+Type=oneshot
+WorkingDirectory=/
+ExecStart=/usr/bin/env -i /usr/bin/ai-linux-os --state-dir "%S/ai-linux-os" run-due --quiet
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=none
+SystemCallArchitectures=native
+SystemCallFilter=~@network-io io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+TimeoutStartSec=20s
+StandardInput=null
+StandardOutput=null
+StandardError=null
+Restart=no
+RemainAfterExit=no

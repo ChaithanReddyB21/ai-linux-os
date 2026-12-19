@@ -8,6 +8,8 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
+import sys
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -173,11 +175,81 @@ def make_server(
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
 
-def main() -> int:
-    from .service import LocalService, STORE_ERRORS
+def _routine_state_path_matches(state: Path, resolved: Path) -> bool:
+    if state == resolved:
+        return True
+    # Fedora Atomic Desktops use this root-owned compatibility symlink.
+    # Reject any additional redirection, including links inside the home.
+    home, target = Path("/home"), Path("/var/home")
+    if not state.is_relative_to(home) or resolved != target / state.relative_to(home):
+        return False
+    info = home.lstat()
+    return (stat.S_ISLNK(info.st_mode) and info.st_uid == 0
+            and home.resolve(strict=True) == target)
 
+
+def _quiet_routine_tick(state_dir: Path) -> int:
+    """An offline tick of the existing private store, with no user data in logs."""
+    if os.name != "posix":
+        print("BLOCKED ROUTINE_QUIET_UNAVAILABLE", file=sys.stderr)
+        return 1
+
+    state = state_dir.absolute()
+    try:
+        try:
+            directory = state.lstat()
+        except FileNotFoundError:
+            return 0
+        resolved = state.resolve(strict=True)
+        if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid()
+                or stat.S_IMODE(directory.st_mode) & 0o077
+                or not _routine_state_path_matches(state, resolved)):
+            print("BLOCKED ROUTINE_STATE_PATH", file=sys.stderr)
+            return 1
+        db = resolved / "routines.sqlite3"
+        try:
+            info = db.lstat()
+        except FileNotFoundError:
+            return 0
+        # A private directory also protects existing owner-created 0644 databases.
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & 0o022):
+            print("BLOCKED ROUTINE_STATE_PATH", file=sys.stderr)
+            return 1
+
+        # An interrupted transaction may leave journal/WAL files. Never let
+        # the unattended path open a redirected or shared SQLite sidecar.
+        for suffix in ("-journal", "-wal", "-shm"):
+            try:
+                sidecar = db.with_name(db.name + suffix).lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(sidecar.st_mode) or sidecar.st_uid != os.geteuid()
+                    or sidecar.st_nlink != 1 or stat.S_IMODE(sidecar.st_mode) & 0o022):
+                print("BLOCKED ROUTINE_STATE_PATH", file=sys.stderr)
+                return 1
+
+        from .routines import RoutineStore
+        store = RoutineStore(db, create=False)
+        if store.has_due():
+            store.tick()
+    except sqlite3.Error as exc:
+        # Extended SQLite result codes retain the primary code in the low byte.
+        code = (getattr(exc, "sqlite_errorcode", None) or 0) & 0xff
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            print("BLOCKED ROUTINE_BUSY", file=sys.stderr)
+            return 75
+        print("BLOCKED ROUTINE_STORE", file=sys.stderr)
+        return 1
+    except (ImportError, OSError, ValueError, RuntimeError):
+        print("BLOCKED ROUTINE_STORE", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(description="AI Linux OS local Workbench")
-    parser.add_argument("--state-dir", type=Path, default=default_state_dir())
+    parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--port", type=int, default=0)
     launch = parser.add_mutually_exclusive_group()
     launch.add_argument("--open", action="store_true", help="Open Workbench in your local browser")
@@ -185,7 +257,9 @@ def main() -> int:
                         help="Open the read-only Agent Desk view in your local browser")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("status")
-    sub.add_parser("run-due")
+    run_due = sub.add_parser("run-due")
+    run_due.add_argument("--quiet", action="store_true",
+                         help="Tick only the existing private routine database; omit task details")
     sub.add_parser("list-routines")
     add = sub.add_parser("add-routine")
     add.add_argument("title")
@@ -197,6 +271,12 @@ def main() -> int:
     for command in ("pause-routine", "resume-routine", "skip-routine", "complete-today"):
         sub.add_parser(command).add_argument("id", type=int)
     args = parser.parse_args()
+    if args.state_dir is None:
+        args.state_dir = default_state_dir()
+    if args.command == "run-due" and args.quiet:
+        return _quiet_routine_tick(args.state_dir)
+
+    from .service import LocalService, STORE_ERRORS
     try:
         service = LocalService(args.state_dir)
         if args.command == "status":

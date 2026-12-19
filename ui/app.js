@@ -170,6 +170,67 @@ function confirmSkip(row, id) {
   }, {once:true});
   dialog.showModal();
 }
+// RoutineStore.today() uses the Asia/Kolkata civil day regardless of the browser timezone.
+const agendaZone = 'Asia/Kolkata';
+const agendaDay = new Intl.DateTimeFormat('en-CA', {timeZone:agendaZone,
+  year:'numeric',month:'2-digit',day:'2-digit'});
+const agendaTime = new Intl.DateTimeFormat('en-GB', {timeZone:agendaZone,
+  hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const agendaDateTime = new Intl.DateTimeFormat('en-GB', {timeZone:agendaZone,
+  month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'});
+function epoch(value) {
+  // Service fields are timezone-aware ISO timestamps; never interpret an ambiguous local time.
+  return typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : NaN;
+}
+function brief(items, schedules, asOf) {
+  const day = agendaDay.format(asOf);
+  const body = tag('div','panel brief');
+  if (items) {
+    const open = items.filter(row => !row.done);
+    const older = open.filter(row => {
+      const created = epoch(row.created_at);
+      return Number.isFinite(created) && created < asOf && agendaDay.format(created) !== day;
+    }).length;
+    const done = items.length - open.length;
+    body.append(tag('p','brief-lead', open.length ? number(open.length) +
+      (open.length === 1 ? ' open task' : ' open tasks') : 'No open tasks',
+      older ? ' · ' + number(older) + ' carried over' : '', ' · ' + number(done) + ' completed.'));
+  } else {
+    body.append(tag('p','brief-lead','Task totals unavailable.'));
+  }
+  if (!schedules) {
+    body.append(tag('p','','Reminder schedule unavailable.'));
+    return group('Daily brief', body);
+  }
+  const active = schedules.filter(row => !row.paused);
+  const known = active.map(row => ({row, when:epoch(row.next_at)}))
+    .filter(x => Number.isFinite(x.when)).sort((a,b) => a.when - b.when);
+  const todays = known.filter(x => agendaDay.format(x.when) === day);
+  if (todays.length) {
+    const list = tag('ol','brief-list');
+    for (const {row,when} of todays) {
+      const time = tag('time','brief-time',agendaTime.format(when));
+      time.dateTime = row.next_at;
+      list.append(tag('li','',time,tag('div','',tag('span','brief-title',row.title),
+        when <= asOf ? tag('small','','Due at last refresh; not yet posted') : null)));
+    }
+    body.append(tag('h3','brief-label','Today’s scheduled reminders'),list);
+  } else {
+    body.append(tag('p','',known.length === active.length ?
+      'No next reminders scheduled for today.' : 'No reminders with a reported time today.'));
+  }
+  const future = known.find(x => x.when > asOf && agendaDay.format(x.when) !== day);
+  if (future) body.append(tag('p','', 'Next after today: ',
+    future.row.title + ' · ' + agendaDateTime.format(future.when)));
+  const earlier = known.filter(x => x.when < asOf && agendaDay.format(x.when) !== day).length;
+  if (earlier) body.append(tag('p','',number(earlier) + (earlier === 1 ? ' earlier reminder is' :
+    ' earlier reminders are') + ' still due at last refresh.'));
+  if (active.length !== known.length) body.append(tag('p','','Some reminder times are unavailable.'));
+  const manage = tag('a','brief-manage','Manage routines');
+  manage.href = '#routines';
+  body.append(manage);
+  return group('Daily brief',body,'Times in Asia/Kolkata');
+}
 function taskRow(item) {
   const done = item.done;
   return tag('li','row task',tag('span',done ? 'finished' : 'muted',icon(done ? 'check' : 'clock')),
@@ -224,6 +285,7 @@ function renderToday() {
   const agent = snapshot.agent;
   const usage = snapshot.usage;
   const content = tag('div','stack');
+  content.append(brief(items,schedules,(checked || new Date()).getTime()));
   if (items) content.append(writable() ? taskForm : readOnly());
   const links = tag('div','panel',
     link('routines','loop','Routines', !schedules ? 'Unavailable' : !schedules.length ?
@@ -243,12 +305,6 @@ function renderToday() {
       content.append(group(done ? 'Completed' : 'Open tasks', tag('ul','panel',...filtered.map(taskRow)),
         number(filtered.length)));
     }
-  }
-  const next = schedules?.filter(row => !row.paused && typeof row.next_at === 'string' &&
-    Number.isFinite(Date.parse(row.next_at))).sort((a,b) => Date.parse(a.next_at) - Date.parse(b.next_at))[0];
-  if (next) {
-    content.append(group('Next reminder', tag('div','panel',
-      link('routines','loop',next.title,dateLabel(next.next_at)))));
   }
   return tag('div','columns',content,group('On this PC',links));
 }
@@ -306,7 +362,7 @@ function render() {
   }
   byId('heading').textContent = title;
   byId('subtitle').textContent = subtitle || (checked || new Date()).toLocaleDateString('en-GB',
-    {weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Kolkata'});
+    {weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:agendaZone});
   byId('scene').toggleAttribute('hidden',page !== 'today');
   document.title = title + ' · Workbench';
   byId('build').textContent = snapshot ? 'Version ' + text(snapshot.version, 'unknown') : 'Local Workbench';
