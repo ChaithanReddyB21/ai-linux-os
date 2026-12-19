@@ -7,7 +7,6 @@ from contextlib import contextmanager, closing
 from datetime import UTC, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Iterable, Iterator
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_TZ = "Asia/Kolkata"
 GRACE_SECONDS = 300
@@ -70,6 +69,8 @@ def _zone(name: str) -> tzinfo:
         if minutes > 14 * 60:
             raise ValueError("UTC offset must not exceed 14 hours")
         return timezone(timedelta(minutes=minutes if match[1] == "+" else -minutes))
+    # An empty timer tick or a UTC/fixed-offset routine needs no IANA database.
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
     try:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError):

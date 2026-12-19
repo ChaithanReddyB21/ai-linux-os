@@ -1,6 +1,6 @@
 # Generated *context* only: run python3 os/build.py, not podman build .
-# Fedora Kinoite 45.20261218.0, linux/amd64. Refresh deliberately; see docs/BUILD-IMAGE.md.
-FROM quay.io/fedora/fedora-kinoite@sha256:0c66daa29de8808d3c6c17558c507e7285dc115be39da0fd0a8439a31a2453d2
+# Fedora Kinoite 45.20261219.0, linux/amd64. Refresh deliberately; see docs/BUILD-IMAGE.md.
+FROM quay.io/fedora/fedora-kinoite@sha256:ff36f38d71160b89384c2075574c77788b6e54cd1f1c4713d9d0359117674918
 LABEL org.opencontainers.image.title="AI Linux OS - Workbench alpha" \
       org.opencontainers.image.description="Local development build based on Fedora Kinoite. Not an official Fedora image."
 
@@ -11,6 +11,8 @@ COPY ai-linux-os /usr/bin/ai-linux-os
 COPY ai-linux-os.desktop /usr/share/applications/ai-linux-os.desktop
 COPY payload/ui/mark.svg /usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg
 COPY desktop/plasma/ai-linux-os-agent-desk.desktop /usr/share/applications/ai-linux-os-agent-desk.desktop
+COPY desktop/plasma/ai-linux-os-add-today.desktop /usr/share/applications/ai-linux-os-add-today.desktop
+COPY desktop/plasma/ai-linux-os-add-today.py /usr/libexec/ai-linux-os-add-today.py
 COPY desktop/plasma/layout.js /usr/share/ai-linux-os/dusk/layout.js
 COPY desktop/plasma/Dusk.png /usr/share/ai-linux-os/dusk/Dusk.png
 # Optional native Plasma Style, not a global theme or default.
@@ -32,5 +34,5 @@ RUN chmod 0755 /usr/bin/ai-linux-os /usr/share/ai-linux-os /usr/share/ai-linux-o
     command -v xdg-open && command -v firefox && \
     test -s /usr/share/ai-linux-os/dusk/layout.js && test -s /usr/share/ai-linux-os/dusk/Dusk.png && \
     desktop-file-validate /usr/share/applications/ai-linux-os.desktop \
-        /usr/share/applications/ai-linux-os-agent-desk.desktop && \
+        /usr/share/applications/ai-linux-os-agent-desk.desktop /usr/share/applications/ai-linux-os-add-today.desktop && \
     bootc container lint

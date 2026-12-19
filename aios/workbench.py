@@ -249,7 +249,7 @@ def _quiet_routine_tick(state_dir: Path) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="AI Linux OS local Workbench")
-    parser.add_argument("--state-dir", type=Path, default=default_state_dir())
+    parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--port", type=int, default=0)
     launch = parser.add_mutually_exclusive_group()
     launch.add_argument("--open", action="store_true", help="Open Workbench in your local browser")
@@ -271,6 +271,8 @@ def main() -> int:
     for command in ("pause-routine", "resume-routine", "skip-routine", "complete-today"):
         sub.add_parser(command).add_argument("id", type=int)
     args = parser.parse_args()
+    if args.state_dir is None:
+        args.state_dir = default_state_dir()
     if args.command == "run-due" and args.quiet:
         return _quiet_routine_tick(args.state_dir)
 

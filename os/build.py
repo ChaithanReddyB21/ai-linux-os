@@ -45,6 +45,8 @@ GLASS_DIRS = ("", "widgets", "translucent", "translucent/widgets", "opaque",
               "opaque/widgets", "solid", "solid/widgets")
 EXTRAS = {
     DESK_ENTRY: "usr/share/applications/ai-linux-os-agent-desk.desktop",
+    "desktop/plasma/ai-linux-os-add-today.desktop": "usr/share/applications/ai-linux-os-add-today.desktop",
+    "desktop/plasma/ai-linux-os-add-today.py": "usr/libexec/ai-linux-os-add-today.py",
     "desktop/plasma/layout.js": "usr/share/ai-linux-os/dusk/layout.js",
     WALLPAPER: "usr/share/ai-linux-os/dusk/Dusk.png",
     **{f"desktop/plasma/dusk-glass/{name}": f"usr/share/plasma/desktoptheme/dusk-glass/{name}"
