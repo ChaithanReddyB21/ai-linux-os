@@ -23,6 +23,12 @@ COPY desktop/plasma/dusk-glass/widgets/panel-background.svg /usr/share/plasma/de
 COPY desktop/plasma/dusk-glass/translucent/widgets/panel-background.svg /usr/share/plasma/desktoptheme/dusk-glass/translucent/widgets/panel-background.svg
 COPY desktop/plasma/dusk-glass/solid/widgets/panel-background.svg /usr/share/plasma/desktoptheme/dusk-glass/solid/widgets/panel-background.svg
 COPY desktop/plasma/dusk-glass/opaque/widgets/panel-background.svg /usr/share/plasma/desktoptheme/dusk-glass/opaque/widgets/panel-background.svg
+# Optional Horizon extends Glass without changing its pinned historical assets.
+COPY desktop/plasma/dusk-horizon/metadata.json /usr/share/plasma/desktoptheme/dusk-horizon/metadata.json
+COPY desktop/plasma/dusk-horizon/plasmarc /usr/share/plasma/desktoptheme/dusk-horizon/plasmarc
+COPY desktop/plasma/dusk-horizon/colors /usr/share/plasma/desktoptheme/dusk-horizon/colors
+COPY desktop/plasma/dusk-horizon/widgets/tasks.svg /usr/share/plasma/desktoptheme/dusk-horizon/widgets/tasks.svg
+COPY desktop/plasma/dusk-horizon/translucent/widgets/panel-background.svg /usr/share/plasma/desktoptheme/dusk-horizon/translucent/widgets/panel-background.svg
 # Install inert user units only. Do not enable them or install presets.
 COPY desktop/systemd/dusk-routine.service /usr/lib/systemd/user/dusk-routine.service
 COPY desktop/systemd/dusk-routine.timer /usr/lib/systemd/user/dusk-routine.timer
@@ -32,6 +38,7 @@ RUN chmod 0755 /usr/bin/ai-linux-os /usr/share/ai-linux-os /usr/share/ai-linux-o
     test -s ui/index.html && test -s ui/styles.css && test -s ui/app.js && \
     /usr/bin/python3 -B -Es -m aios --help >/dev/null && \
     command -v xdg-open && command -v firefox && \
+    test -f /usr/bin/kdialog && test -x /usr/bin/kdialog && \
     test -s /usr/share/ai-linux-os/dusk/layout.js && test -s /usr/share/ai-linux-os/dusk/Dusk.png && \
     desktop-file-validate /usr/share/applications/ai-linux-os.desktop \
         /usr/share/applications/ai-linux-os-agent-desk.desktop /usr/share/applications/ai-linux-os-add-today.desktop && \

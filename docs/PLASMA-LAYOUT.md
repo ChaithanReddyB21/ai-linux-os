@@ -124,3 +124,22 @@ Upstream references: [Plasma console](https://develop.kde.org/docs/plasma/script
 [spacer behavior](https://github.com/KDE/plasma-workspace/blob/master/applets/panelspacer/main.qml),
 [clock settings](https://github.com/KDE/plasma-workspace/blob/master/applets/digital-clock/main.xml)
 and [task manager settings](https://github.com/KDE/plasma-desktop/blob/master/applets/taskmanager/main.xml).
+
+## Dusk Horizon: glass and task-state indicators (opt-in)
+
+Choose **Dusk Horizon** on the same **Plasma Style** page. It adds a
+cool reflected edge to the floating dock, a darker translucent center for
+icon legibility, and shape-coded indicators under native Task Manager items:
+a short line for a running window, two dashes for minimized, a broad underline
+on a lifted tile for active, and a double underline for attention. Hover
+adds a quiet tint. Unopened pinned apps do not get a running indicator.
+The marks use geometry as well as color; the style adds no animations and
+does not modify font size, animation speed, or accessibility settings.
+
+Only the translucent panel artwork is overridden. The theme asks Plasma to
+use Dusk Glass for missing assets, including its opaque panel art. Keeping a
+fully opaque panel is supported. Choose your prior Plasma Style to undo;
+nothing automatically switches themes. This source option is not a new
+installed-VM screenshot or part of any previously verified image.
+
+The Task Manager states follow [KDE's native SVG element contract](https://develop.kde.org/docs/plasma/theme/theme-elements/#widgetstaskssvg).

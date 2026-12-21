@@ -21,3 +21,11 @@ systemctl --user disable --now dusk-routine.timer
 ```
 
 Turning the timer off stops future timer activations without deleting routines or Today entries. A tick that already started can finish. If the timer is off, Workbench’s existing foreground checks still run while Workbench is open. When background checks are enabled, an idle timer checks once per minute; it does not keep a Python process running.
+
+On Linux the installed unit's fixed `--state-dir … run-due --quiet` invocation
+does not load the desktop, browser or HTTP server. If another process holds a
+conflicting database lock, this background tick waits up to 750 ms at each
+SQLite lock wait, then returns temporary failure (75). The next scheduled
+minute can try again; a failed commit does not leave a partial Today entry or
+advance its routine. Interactive database operations retain their normal wait.
+This is not a guarantee that the entire service always completes within 20 s.

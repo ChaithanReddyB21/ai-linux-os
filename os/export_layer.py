@@ -15,7 +15,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-from build import EPOCH, EXTRAS, GLASS_DIRS, sources
+from build import EPOCH, EXTRAS, GLASS_DIRS, HORIZON_DIRS, sources
 
 
 def app_entries() -> tuple[dict[str, tuple[bytes, int]], dict]:
@@ -52,6 +52,8 @@ def write_layer(path: Path) -> dict:
             # Only theme-owned directories; never overwrite shared Plasma directories.
             directories.update((Path("usr/share/plasma/desktoptheme/dusk-glass") / d).as_posix()
                                for d in GLASS_DIRS)
+            directories.update((Path("usr/share/plasma/desktoptheme/dusk-horizon") / d).as_posix()
+                               for d in HORIZON_DIRS)
             for name in sorted(directories):
                 record = tarfile.TarInfo(name)
                 record.type = tarfile.DIRTYPE

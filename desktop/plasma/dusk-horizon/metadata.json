@@ -1,0 +1,9 @@
+{
+    "KPlugin": {
+        "Id": "dusk-horizon",
+        "Name": "Dusk Horizon",
+        "Description": "A twilight glass dock with shape-coded window states",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "5.0"
+}

@@ -214,8 +214,39 @@ class Trial:
                           for e in self._entries],
             }
 
+    @contextmanager
+    def _owned_folder(self, folder: Path) -> Iterator[int | None]:
+        """Anchor to the reviewed output root and validate *each* created directory.
+
+        A user can reorganize an intact selected subdirectory beneath a different
+        task folder. Matching only the final parent would adopt the replacement
+        folder and remove something in a tree we did not create.
+        """
+        with _directory(self._output, self._dirs[self._output]) as (root_fd, _):
+            current, fd = self._output, root_fd
+            try:
+                for part in folder.relative_to(self._output).parts:
+                    current /= part
+                    expected = self._dirs.get(current)
+                    _require(expected is not None, "Unverified output directory")
+                    if fd is not None:
+                        child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                        dir_fd=fd)
+                        if fd != root_fd:
+                            os.close(fd)
+                        fd = child
+                        info = os.fstat(fd)
+                    else:
+                        info = _inspect(current)
+                    _require(stat.S_ISDIR(info.st_mode) and _identity(info) == expected,
+                             "Output folder was replaced or moved")
+                yield fd
+            finally:
+                if fd != root_fd:
+                    os.close(fd)
+
     def _mkdir(self, path: Path) -> None:
-        with _directory(path.parent, self._dirs[path.parent]) as (fd, _):
+        with self._owned_folder(path.parent) as fd:
             os.mkdir(_name(path, fd), mode=0o700, dir_fd=fd)
             info = _inspect(path, fd)
             _require(stat.S_ISDIR(info.st_mode), "Created folder changed")
@@ -228,7 +259,7 @@ class Trial:
             folder /= part
             if folder not in self._dirs:
                 self._mkdir(folder)
-        with _directory(folder, self._dirs[folder]) as (fd, _):
+        with self._owned_folder(folder) as fd:
             flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | _NOFOLLOW | _BINARY
             out = os.open(_name(path, fd), flags, 0o600, dir_fd=fd)
             with os.fdopen(out, "wb") as stream:
@@ -266,6 +297,40 @@ class Trial:
             return {"task_id": self.task_id, "state": self._state, "task_dir": str(self._target),
                     "created": list(self._created)}
 
+    @contextmanager
+    def _verified_output(self, entry: Entry) -> Iterator[tuple[Path, int | None]]:
+        """Verify the originally reviewed path; never search for a moved copy."""
+        path = self._target / entry.path
+        expected = self._created.get(entry.path)
+        _require(expected is not None, "No verified creation receipt")
+        with self._owned_folder(path.parent) as fd:
+            data, stamp = _read(path, fd, entry.size)
+            _require(stamp == expected and hashlib.sha256(data).hexdigest() == entry.sha256
+                     and _stamp(_inspect(path, fd)) == expected, "Output changed")
+            yield path, fd
+
+    def review_outputs(self) -> dict:
+        """A read-only snapshot of selected copies, not authorization to undo.
+
+        No traversal of unrelated paths and no file bodies in the result. Undo
+        revalidates independently: an unchanged snapshot can go stale.
+        """
+        with self._lock:
+            _require(self._state in {"applied", "partial"},
+                     "Review requires a live apply receipt")
+            files = []
+            for entry in self._entries:
+                try:
+                    with self._verified_output(entry):
+                        outcome = "unchanged"
+                except FileNotFoundError:
+                    outcome = "missing_at_reviewed_path"
+                except (OSError, TrialError):
+                    outcome = "unverified"
+                files.append({"path": entry.path, "outcome": outcome})
+            return {"task_id": self.task_id, "state": self._state,
+                    "scope": "selected_outputs_only", "files": files}
+
     def undo(self, *, approved: bool = False) -> dict:
         """Never accept a path or caller-supplied receipt as permission to delete."""
         with self._lock:
@@ -273,37 +338,36 @@ class Trial:
                      "Undo requires explicit approval and a live apply receipt")
             removed, conflicts, missing = [], [], []
             for entry in self._entries:
-                path = self._target / entry.path
                 if entry.path not in self._created:
                     conflicts.append(entry.path)
                     continue
                 try:
-                    with _directory(path.parent, self._dirs[path.parent]) as (fd, _):
-                        expected = self._created[entry.path]
-                        data, stamp = _read(path, fd, entry.size)
-                        _require(stamp == expected and hashlib.sha256(data).hexdigest() == entry.sha256
-                                 and _stamp(_inspect(path, fd)) == expected, "Output changed")
+                    with self._verified_output(entry) as (path, fd):
                         os.unlink(_name(path, fd), dir_fd=fd)
                         removed.append(entry.path)
                 except FileNotFoundError:
                     missing.append(entry.path)
                 except (OSError, TrialError):
                     conflicts.append(entry.path)
-            retained = []
+            retained, missing_dirs = [], []
             for path in reversed(self._dirs):
                 if path == self._output:
                     continue
                 try:
-                    with _directory(path.parent, self._dirs[path.parent]) as (fd, _):
+                    with self._owned_folder(path.parent) as fd:
                         _require(_identity(_inspect(path, fd)) == self._dirs[path], "Folder changed")
                         os.rmdir(_name(path, fd), dir_fd=fd)  # empty directories only
                 except FileNotFoundError:
-                    pass
+                    missing_dirs.append(str(path))
                 except (OSError, TrialError):
                     retained.append(str(path))
-            self._state = "conflicts" if conflicts or retained else "undone"
+            # "Missing here" is not "removed by Undo": it might still exist
+            # elsewhere. Never follow it or promise a completed reversal.
+            self._state = ("conflicts" if conflicts or retained else
+                           "unconfirmed" if missing or missing_dirs else "undone")
             return {"task_id": self.task_id, "state": self._state, "removed": removed,
-                    "conflicts": conflicts, "missing": missing, "retained_dirs": retained}
+                    "conflicts": conflicts, "missing": missing, "retained_dirs": retained,
+                    "missing_dirs": missing_dirs}
 
 
 def main() -> int:
@@ -328,6 +392,7 @@ def main() -> int:
                 raise
             print(str(exc))
         partial = trial.preview()["state"] == "partial"
+        print(json.dumps(trial.review_outputs(), indent=2))
         if input("Type UNDO to remove verified unchanged copies now, or Enter to keep: ") == "UNDO":
             result = trial.undo(approved=True)
             print(json.dumps(result, indent=2))

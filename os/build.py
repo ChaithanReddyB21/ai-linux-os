@@ -24,7 +24,7 @@ ROOT = HERE.parent
 # live database, the user's home, a trial workspace or a model cache.
 APP = (
     "aios/__init__.py", "aios/__main__.py", "aios/workbench.py",
-    "aios/service.py", "aios/routines.py", "aios/usage.py",
+    "aios/service.py", "aios/routines.py", "aios/timer_tick.py", "aios/usage.py",
     "aios/trial.py", "aios/agent_desk.py",
     "aios/guest_supervisor.py", "aios/provider.py", "aios/trial_receipts.py",
     "ui/index.html", "ui/mark.svg", "ui/styles.css", "ui/app.js",
@@ -43,7 +43,12 @@ GLASS_ASSETS = (
 )
 GLASS_DIRS = ("", "widgets", "translucent", "translucent/widgets", "opaque",
               "opaque/widgets", "solid", "solid/widgets")
+HORIZON_ASSETS = ("metadata.json", "plasmarc", "colors", "widgets/tasks.svg",
+                  "translucent/widgets/panel-background.svg")
+HORIZON_DIRS = ("", "widgets", "translucent", "translucent/widgets")
 EXTRAS = {
+    **{f"desktop/plasma/dusk-horizon/{name}": f"usr/share/plasma/desktoptheme/dusk-horizon/{name}"
+       for name in HORIZON_ASSETS},
     DESK_ENTRY: "usr/share/applications/ai-linux-os-agent-desk.desktop",
     "desktop/plasma/ai-linux-os-add-today.desktop": "usr/share/applications/ai-linux-os-add-today.desktop",
     "desktop/plasma/ai-linux-os-add-today.py": "usr/libexec/ai-linux-os-add-today.py",
@@ -130,6 +135,8 @@ def stage(directory: Path, files: dict[str, bytes]) -> None:
         path.chmod(0o755 if relative == "ai-linux-os" else 0o644)
     for name in ("payload", "payload/aios", "payload/ui", "desktop", "desktop/plasma", "desktop/systemd"):
         (directory / name).chmod(0o755)
+    for name in HORIZON_DIRS:
+        (directory / "desktop/plasma/dusk-horizon" / name).chmod(0o755)
     for name in GLASS_DIRS:
         (directory / "desktop/plasma/dusk-glass" / name).chmod(0o755)
 

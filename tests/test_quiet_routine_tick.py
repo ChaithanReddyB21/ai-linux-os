@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from aios.routines import RoutineStore
-from aios.workbench import _quiet_routine_tick, _routine_state_path_matches
+from aios.timer_tick import _quiet_routine_tick, _routine_state_path_matches
 
 ROOT = Path(__file__).resolve().parents[1]
 TITLE = "Synthetic routine title should stay local"
@@ -25,7 +25,8 @@ import sys
 class LocalOnly:
     def find_spec(self, fullname, path=None, target=None):
         blocked = {'aios.service', 'aios.usage', 'aios.agent_desk', 'aios.trial',
-                   'aios.guest_supervisor', 'aios.provider'}
+                   'aios.guest_supervisor', 'aios.provider', 'aios.workbench', 'webbrowser',
+                   'http.server', 'socket', 'ssl', 'argparse'}
         if fullname in blocked:
             raise AssertionError('non-routine component imported')
 
@@ -36,7 +37,7 @@ def guard(event, args):
 sys.path.insert(0, sys.argv[1])
 sys.meta_path.insert(0, LocalOnly())
 sys.addaudithook(guard)
-from aios.workbench import main
+from aios.__main__ import main
 sys.argv = ['aios', *sys.argv[2:]]
 raise SystemExit(main())
 """
@@ -62,9 +63,9 @@ class QuietRoutine(unittest.TestCase):
             return [sys.executable, "-I", "-O", "-B", "-c", GUARDED, str(ROOT), *task, "--quiet"]
         return [sys.executable, "-B", "-m", "aios", *task, "--quiet"]
 
-    def run_tick(self, **options):
+    def run_tick(self, *, timeout=25, **options):
         return subprocess.run(self.argv(**options), cwd=ROOT, env=self.env,
-                              capture_output=True, text=True, timeout=25)
+                              capture_output=True, text=True, timeout=timeout)
 
     def seed(self):
         store = RoutineStore(self.db)
@@ -131,7 +132,7 @@ class QuietRoutine(unittest.TestCase):
         self.quiet_failure(self.run_tick(guarded=True))
         self.state.chmod(0o700)
         output = io.StringIO()
-        with patch("aios.workbench.os.geteuid", return_value=self.state.stat().st_uid + 1), redirect_stderr(output):
+        with patch("aios.timer_tick.os.geteuid", return_value=self.state.stat().st_uid + 1), redirect_stderr(output):
             self.assertEqual(_quiet_routine_tick(self.state), 1)
         self.assertEqual(output.getvalue(), "BLOCKED ROUTINE_STATE_PATH\n")
         self.assertEqual(self.db.read_bytes(), before)
@@ -233,10 +234,32 @@ class QuietRoutine(unittest.TestCase):
         self.seed()
         with sqlite3.connect(self.db, isolation_level=None) as con:
             con.execute("BEGIN IMMEDIATE")
-            first = self.run_tick(guarded=True)
+            first = self.run_tick(guarded=True, timeout=5)
             self.quiet_failure(first, "BLOCKED ROUTINE_BUSY", 75)
             con.rollback()
         self.assertEqual(self.entries(), [])
+        self.quiet_success(self.run_tick(guarded=True))
+        self.assertEqual(len(self.entries()), 1)
+
+    def test_read_admission_and_contended_commit_retry_without_partial_post(self):
+        # EXCLUSIVE blocks the preflight read. A held read transaction allows
+        # BEGIN IMMEDIATE and INSERT but blocks COMMIT in rollback-journal mode.
+        for statement in ("BEGIN EXCLUSIVE", "BEGIN"):
+            with self.subTest(lock=statement):
+                if not self.db.exists():
+                    self.seed()
+                with sqlite3.connect(self.db, isolation_level=None) as holder:
+                    holder.execute(statement)
+                    holder.execute("SELECT * FROM routine_schedule").fetchall()
+                    self.quiet_failure(self.run_tick(guarded=True, timeout=5),
+                                       "BLOCKED ROUTINE_BUSY", 75)
+                    self.assertEqual(holder.execute(
+                        "SELECT COUNT(*) FROM routine_run").fetchone(), (0,))
+                    self.assertEqual(holder.execute(
+                        "SELECT COUNT(*) FROM routine_entry").fetchone(), (0,))
+                    holder.rollback()
+                self.assertEqual(self.entries(), [])
+        self.quiet_success(self.run_tick(guarded=True))
         self.quiet_success(self.run_tick(guarded=True))
         self.assertEqual(len(self.entries()), 1)
 

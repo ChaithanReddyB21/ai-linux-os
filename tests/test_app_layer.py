@@ -43,6 +43,9 @@ class LayerTest(unittest.TestCase):
                  f"usr/lib/systemd/user/dusk-routine.{suffix}" for suffix in ("service", "timer")}
         expected = {
             **units,
+            **{f"desktop/plasma/dusk-horizon/{name}": f"usr/share/plasma/desktoptheme/dusk-horizon/{name}"
+               for name in ("metadata.json", "plasmarc", "colors", "widgets/tasks.svg",
+                            "translucent/widgets/panel-background.svg")},
             **{f"desktop/plasma/dusk-glass/{name}": f"usr/share/plasma/desktoptheme/dusk-glass/{name}"
                for name in ("metadata.json", "plasmarc", "colors", "widgets/panel-background.svg",
                             "translucent/widgets/panel-background.svg",

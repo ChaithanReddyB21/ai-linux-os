@@ -8,7 +8,6 @@ import os
 import re
 import secrets
 import sqlite3
-import stat
 import sys
 import threading
 import webbrowser
@@ -48,7 +47,7 @@ def make_server(
     ui: Path,
     status: Status = default_status,
     port: int = 0,
-    *, command: Command | None = None,
+    *, command: Command | None = None, week: Status | None = None,
 ) -> ThreadingHTTPServer:
     root = ui.resolve()
     command_token = secrets.token_urlsafe(32)
@@ -140,6 +139,17 @@ def make_server(
             except ValueError:
                 self._reply(400, "text/plain", b"Invalid request")
                 return
+            if path == "/api/week":
+                if self.path != "/api/week" or week is None:
+                    self.error_json(404, "Week agenda unavailable")
+                    return
+                try:
+                    body = json.dumps(week(), allow_nan=False).encode("utf-8")
+                except (ValueError, TypeError, OSError, sqlite3.Error):
+                    self.error_json(503, "Week agenda unavailable")
+                else:
+                    self._reply(200, "application/json", body)
+                return
             if path == "/api/status":
                 try:
                     data = dict(status())
@@ -175,76 +185,15 @@ def make_server(
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
 
-def _routine_state_path_matches(state: Path, resolved: Path) -> bool:
-    if state == resolved:
-        return True
-    # Fedora Atomic Desktops use this root-owned compatibility symlink.
-    # Reject any additional redirection, including links inside the home.
-    home, target = Path("/home"), Path("/var/home")
-    if not state.is_relative_to(home) or resolved != target / state.relative_to(home):
-        return False
-    info = home.lstat()
-    return (stat.S_ISLNK(info.st_mode) and info.st_uid == 0
-            and home.resolve(strict=True) == target)
-
-
-def _quiet_routine_tick(state_dir: Path) -> int:
-    """An offline tick of the existing private store, with no user data in logs."""
-    if os.name != "posix":
-        print("BLOCKED ROUTINE_QUIET_UNAVAILABLE", file=sys.stderr)
-        return 1
-
-    state = state_dir.absolute()
+def _open_desktop(url: str) -> None:
+    """Request one browser window without blocking the listener's accept loop."""
     try:
-        try:
-            directory = state.lstat()
-        except FileNotFoundError:
-            return 0
-        resolved = state.resolve(strict=True)
-        if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid()
-                or stat.S_IMODE(directory.st_mode) & 0o077
-                or not _routine_state_path_matches(state, resolved)):
-            print("BLOCKED ROUTINE_STATE_PATH", file=sys.stderr)
-            return 1
-        db = resolved / "routines.sqlite3"
-        try:
-            info = db.lstat()
-        except FileNotFoundError:
-            return 0
-        # A private directory also protects existing owner-created 0644 databases.
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & 0o022):
-            print("BLOCKED ROUTINE_STATE_PATH", file=sys.stderr)
-            return 1
-
-        # An interrupted transaction may leave journal/WAL files. Never let
-        # the unattended path open a redirected or shared SQLite sidecar.
-        for suffix in ("-journal", "-wal", "-shm"):
-            try:
-                sidecar = db.with_name(db.name + suffix).lstat()
-            except FileNotFoundError:
-                continue
-            if (not stat.S_ISREG(sidecar.st_mode) or sidecar.st_uid != os.geteuid()
-                    or sidecar.st_nlink != 1 or stat.S_IMODE(sidecar.st_mode) & 0o022):
-                print("BLOCKED ROUTINE_STATE_PATH", file=sys.stderr)
-                return 1
-
-        from .routines import RoutineStore
-        store = RoutineStore(db, create=False)
-        if store.has_due():
-            store.tick()
-    except sqlite3.Error as exc:
-        # Extended SQLite result codes retain the primary code in the low byte.
-        code = (getattr(exc, "sqlite_errorcode", None) or 0) & 0xff
-        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-            print("BLOCKED ROUTINE_BUSY", file=sys.stderr)
-            return 75
-        print("BLOCKED ROUTINE_STORE", file=sys.stderr)
-        return 1
-    except (ImportError, OSError, ValueError, RuntimeError):
-        print("BLOCKED ROUTINE_STORE", file=sys.stderr)
-        return 1
-    return 0
+        if webbrowser.open(url, new=1):
+            return
+    except (webbrowser.Error, OSError):
+        pass
+    print("Could not open your browser automatically. Open the local address printed above.",
+          file=sys.stderr, flush=True)
 
 
 def main() -> int:
@@ -274,7 +223,8 @@ def main() -> int:
     if args.state_dir is None:
         args.state_dir = default_state_dir()
     if args.command == "run-due" and args.quiet:
-        return _quiet_routine_tick(args.state_dir)
+        from .__main__ import run_quiet
+        return run_quiet(args.state_dir)
 
     from .service import LocalService, STORE_ERRORS
     try:
@@ -322,7 +272,9 @@ def main() -> int:
             stop.wait(30)
 
     ui = Path(__file__).resolve().parent.parent / "ui"
-    with make_server(ui, service.project_status, args.port, command=service.command if service.routines is not None else None) as server:
+    with make_server(ui, service.project_status, args.port,
+                     command=service.command if service.routines is not None else None,
+                     week=service.week if service.routines is not None else None) as server:
         thread = threading.Thread(target=tick_loop, name="routine-poll", daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}/"
@@ -331,7 +283,10 @@ def main() -> int:
         print(url, flush=True)
         try:
             if args.open or args.open_agent_desk:
-                webbrowser.open(url, new=1)
+                # A desktop controller may wait for the page or even for the
+                # browser to close. Keep serving until the user stops Workbench.
+                threading.Thread(target=_open_desktop, args=(url,),
+                                 name="open-workbench", daemon=True).start()
             server.serve_forever()
         except KeyboardInterrupt:
             return 0
