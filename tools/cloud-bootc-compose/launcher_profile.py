@@ -13,7 +13,7 @@ from types import ModuleType
 import zlib
 
 HERE = Path(__file__).resolve().parent
-PLASMA_PIN = "04e63092ede60ba5ff58bba2c870a93ae79803ed02f1d8db9acb45d3e2131d9c"
+PLASMA_PIN = "d668c344745a7383a6375ddd5611d71d676049c35e0c2f006dc18f043a85d050"
 READBACK = r'''
 bridge = P("/run/dusk-launch-bridge")
 st = bridge.lstat()
