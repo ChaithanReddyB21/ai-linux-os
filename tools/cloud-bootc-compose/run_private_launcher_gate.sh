@@ -10,9 +10,9 @@ here="$(realpath -e "$(dirname "${BASH_SOURCE[0]}")")"
 cd "$here"
 gate=TOOLS
 sha256sum --check --status <<'PINS'
-971a3cb64f53c9f170ba5c2d049db739987d77d3f97a8118b8fdd62732c06ed3  boot.py
-d668c344745a7383a6375ddd5611d71d676049c35e0c2f006dc18f043a85d050  plasma.py
-31b50abf2630dc118c0114fbddb053897f4168a352f7ea4af7e7a53a087f0818  launcher_profile.py
+1d60f280b833d70b8355e843d0da7364e4066a7003017ee58a90d0565bfe8c72  boot.py
+9895e5168ea8b25783c1c521d93da69accc7702bf5622c2c5a4b607d761afe34  plasma.py
+80d9f9befc04f235bcbc50659268cafe49401f40ab7f2105c8cb823020e51426  launcher_profile.py
 911cdadbac221219f5f2055652373d3aad8bfbabdacf449eca6f9cc3cb1214b4  launcher_observations.py
 cf82204242939cfbe146459a34ae24dbc78e2c56e2734580b0e8dc16514dcdc9  launcher_session.py.in
 97e329f24eef34975bb2fad8a5d1a2d1061eead7c1dbd30a02512bc5bc538c18  test_launcher_observations.py

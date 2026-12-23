@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from test_hosted_phase1_batch import ROOT, STEPS, WF, body
 
-BASE = "cffce02e0c6ea6c151074217f58cc55bcc183505"
-PACKAGE = "3536ddeacf95b6e2a635732b9e9e43960acb135c"
+BASE = "e75454ed0dd9bfece5d85bf4799a584ed5d77bc0"
+PACKAGE = "5767d42e920b2610020488c90b550b8d653c343d"
 URL = "https://github.com/ChaithanReddyB21/ai-linux-os.git"
 
 
@@ -75,7 +75,7 @@ class ExactAdmission(unittest.TestCase):
             sys.path.remove(str(ROOT / "os"))
         info = entries["usr/lib/ai-linux-os/BUILD-INFO.json"][0]
         self.assertEqual(hashlib.sha256(info).hexdigest(),
-                         "d48f6d24cdf4ecf6acc2c6fc631eeee23dd3649e2d7d5fa024abd94f2582239c")
+                         "99018a37318a5583d6bf80de6903db04f5a76d032add938d4dc28a21070c7d0d")
         hashes = json.loads(info)["sources"]
         code = runpy.run_path(str(ROOT/"tools/cloud-bootc-compose/boot.py"))["PROBE_HEAD"]
         fragment = code[code.index("paths = {"):code.index("need(set(paths)")]

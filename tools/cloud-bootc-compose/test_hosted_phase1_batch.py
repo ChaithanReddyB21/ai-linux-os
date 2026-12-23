@@ -34,8 +34,8 @@ class HostedPhase1(unittest.TestCase):
         self.assertNotIn("upload-artifact", WF)
     def test_disarmed_and_scoped(self):
         admission = WF.split("DUSK_PHASE1_ADMIT: >-\n", 1)[1].split("    runs-on:",1)[0]
-        for mark in ("github.event.before == 'cffce02e0c6ea6c151074217f58cc55bcc183505'",
-                     "vars.DUSK_PHASE1_APPROVED_PACKAGE_SHA == '3536ddeacf95b6e2a635732b9e9e43960acb135c'",
+        for mark in ("github.event.before == 'e75454ed0dd9bfece5d85bf4799a584ed5d77bc0'",
+                     "vars.DUSK_PHASE1_APPROVED_PACKAGE_SHA == '5767d42e920b2610020488c90b550b8d653c343d'",
                      "github.sha == vars.DUSK_PHASE1_APPROVED_HEAD_SHA",
                      "github.event.after == github.sha", "github.event.head_commit.id == github.sha",
                      "github.run_attempt == '1'", "toJSON(github.event.forced) == 'false'",

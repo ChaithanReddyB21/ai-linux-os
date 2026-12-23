@@ -194,7 +194,7 @@ class PairRegression(unittest.TestCase):
     def test_stock_and_firmware_boundaries(self):
         self.assertEqual(self.sizes, [22554, 56706])
         self.assertEqual(hashlib.sha256(stock.probe_unit(markers.NONCE, 1).encode()).hexdigest(),
-                         "f5b0592f2a8d8b53aa6b81571832621c76ef9d9c7a384231d014e9bd71f33c48")
+                         "25f223fca81a49074f1e58d9c7ad1f73dbc1d809219bfd4a38b09f731311be46")
         for phase in (1, 2):
             args = stock.vm_args("tcg", markers.NONCE, phase)
             with self.assertRaises(ValueError):

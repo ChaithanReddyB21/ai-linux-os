@@ -70,7 +70,7 @@ need(enforcing(), "ENFORCING")
 state = P(os.environ["STATE_DIRECTORY"])
 need(root_disk("/sysroot") and root_disk(str(state)), "INSTALLED_EXT4")
 manifest = P("/usr/lib/ai-linux-os/BUILD-INFO.json")
-need(digest(manifest).startswith("d48f6d24cdf4ecf6"), "PINNED_BUILD")
+need(digest(manifest).startswith("99018a37318a5583"), "PINNED_BUILD")
 assets = json.loads(manifest.read_bytes())["sources"]
 paths = {
     "ai-linux-os": "/usr/bin/ai-linux-os",
@@ -133,7 +133,7 @@ def check(state):
             and stat.S_IMODE(mode.st_mode) == 0o700)
     manifest = Path("/usr/lib/ai-linux-os/BUILD-INFO.json").read_bytes()
     require(hashlib.sha256(manifest).hexdigest() ==
-            "d48f6d24cdf4ecf6acc2c6fc631eeee23dd3649e2d7d5fa024abd94f2582239c")
+            "99018a37318a5583d6bf80de6903db04f5a76d032add938d4dc28a21070c7d0d")
     digests = json.loads(manifest)["sources"]
     launcher = Path("/usr/bin/ai-linux-os")
     require(hashlib.sha256(launcher.read_bytes()).hexdigest() == digests["ai-linux-os"])
@@ -361,7 +361,7 @@ import subprocess
 import sys
 import tempfile
 
-BUILD = 'd48f6d24cdf4ecf6acc2c6fc631eeee23dd3649e2d7d5fa024abd94f2582239c'
+BUILD = '99018a37318a5583d6bf80de6903db04f5a76d032add938d4dc28a21070c7d0d'
 stage = "PRECHECK"
 
 
