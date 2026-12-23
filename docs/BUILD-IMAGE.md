@@ -15,10 +15,11 @@ Run from the repository root. Substitute `python3` for `python` on Linux.
 
 ## 2. Pinned inputs and build contract
 
-The [Fedora Kinoite registry](https://quay.io/repository/fedora/fedora-kinoite?tab=tags) reported the following **2026-12-18** snapshot for tag 45:
+The [Fedora Kinoite registry](https://quay.io/repository/fedora/fedora-kinoite?tab=tags) returned this **2026-12-23** snapshot:
 
-- Version 45.20261218.0. Multi-platform index: `sha256:253f45442e04bb400177d29622c46df3e111e2dd34786740016596056741e382`.
-- Pinned linux/amd64 child: `sha256:0c66daa29de8808d3c6c17558c507e7285dc115be39da0fd0a8439a31a2453d2` ([manifest](https://quay.io/api/v1/repository/fedora/fedora-kinoite/manifest/sha256:0c66daa29de8808d3c6c17558c507e7285dc115be39da0fd0a8439a31a2453d2)). Registry labels: containers.bootc=1 and ostree.bootable=true. The config digest is `sha256:d646d6a69e53788a189e43063ef6a9e4f1c4ffd8b10f1703804a4c657c0cb22a`. The index, child manifest and config bytes match their digests. The previous 45.20261217.0 child (`sha256:8c4be115cb335463e061941513430a470d7813fc005a56c21385bcae10f40ba3`) returned HTTP 404 `MANIFEST_UNKNOWN` on December 18. These registry checks do not verify signatures, a full pull or a boot.
+- The rolling `:45` index had SHA-256 `6c3a00bc8823dfe5833f824330936771c8fce8511fb7432119d4278ce81e978e`. Its linux/amd64 child was `sha256:ef7547600a4bcb1d9812b0d8c89add76777179d3db9a19bdbe6d45f0888c87fd`. Only the immutable child reference is used by the recipe.
+- The 37,634-byte child manifest and 10,786-byte config matched their descriptors by digest and size. The config digest was `sha256:4cd906a87003f43b5a9c3e6abaa3004e719ef110eba51012e511eec18063ef68` with `linux/amd64`, `containers.bootc=1` and version label `45.20261223.0`. The 65 layer descriptors total 3,355,196,077 compressed bytes; validating descriptors does not validate the layer bodies. Do not treat the version label as a registry tag.
+- The prior Dec 22 child returned HTTP 404 on Dec 23. Rolling tags carry no retention promise; recheck this exact manifest and config immediately before queueing. Abort on any change or missing blob; never replace the digest at runtime. These metadata checks are not publisher-signature verification, a full layer pull, or a guest boot.
 
 The digest identifies exact input bytes; it does not authenticate the publisher. Refresh deliberately: verify the supported Fedora version, registry origin, signatures, amd64 digest and bootc labels first, update the FROM line, then rerun every gate. Never silently fall back to a rolling tag. There is no package-manager install step inside the derivative.
 
