@@ -1,0 +1,14 @@
+[Unit]
+Description=Check Dusk's local routines once a minute while this user manager is running
+ConditionUser=!root
+ConditionPathExists=%S/ai-linux-os/background-routines.enabled
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=10s
+Persistent=yes
+WakeSystem=no
+Unit=dusk-routine.service
+
+[Install]
+WantedBy=timers.target

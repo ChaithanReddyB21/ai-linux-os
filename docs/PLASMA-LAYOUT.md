@@ -17,6 +17,21 @@ panel configuration. Plasma panels apply across activities.
   a request to the selected theme, not a forced blur. No wallpaper, additional
   processes, animations, polling, or web assets are introduced by the layout.
 
+## Pair Windward with graphite panels (optional)
+
+To soften the bright bar against Windward's night sky, open **System Settings**,
+search for **Plasma Style**, note the current style, choose **Breeze Dark** and
+apply. Choose *Plasma Style*, not *Global Theme*: this changes Plasma surfaces
+(including the dock, tray and popups) without replacing the panel layout,
+application colour scheme or wallpaper. If the style isn't installed, skip
+this step. Restore the previous style from the same page to undo.
+
+The disposable desktop proof requests this style only for its new locked
+test account. A written preference isn't proof of rendering: on the next
+desktop boot, inspect the clock and tray for contrast, the centered dock
+for legibility, and the Agent Desk icon at normal and enlarged display scale.
+The console layout itself still never writes theme settings.
+
 ## Select Windward independently
 
 The original [Windward artwork](../desktop/plasma/Dusk.png) is an optional
@@ -74,6 +89,20 @@ To use it without Dusk, find **Agent Desk** in the application menu and
 pin it manually if desired. Unpin it to undo. Earlier image builds do not
 gain this launcher by selecting a wallpaper or running the panel script.
 
+## Optional Dusk Glass panel style
+
+On an image containing the `dusk-glass` style, open **System Settings → Colors
+& Themes → Plasma Style**. Note the currently selected style; choose **Dusk Glass**
+and **Apply**. To undo, select the previous style and apply it again. Selecting
+a Plasma Style does not replace your wallpaper, create panels, enable a timer,
+or change Workbench. There is no automatic first-login activation.
+
+The standard and opaque panel assets are opaque. The translucent variant uses
+a tinted panel with a dark center; Plasma/KWin decides which asset and effects
+to use. This package does not enable compositor effects globally. No installed
+guest screenshot, blur, battery, performance, or rendered contrast result is
+established by the package or its static tests.
+
 ## Validation boundaries
 
 Run `python3 -B -m unittest discover -s tests -p test_plasma_layout.py -v`
@@ -95,3 +124,22 @@ Upstream references: [Plasma console](https://develop.kde.org/docs/plasma/script
 [spacer behavior](https://github.com/KDE/plasma-workspace/blob/master/applets/panelspacer/main.qml),
 [clock settings](https://github.com/KDE/plasma-workspace/blob/master/applets/digital-clock/main.xml)
 and [task manager settings](https://github.com/KDE/plasma-desktop/blob/master/applets/taskmanager/main.xml).
+
+## Dusk Horizon: glass and task-state indicators (opt-in)
+
+Choose **Dusk Horizon** on the same **Plasma Style** page. It adds a
+cool reflected edge to the floating dock, a darker translucent center for
+icon legibility, and shape-coded indicators under native Task Manager items:
+a short line for a running window, two dashes for minimized, a broad underline
+on a lifted tile for active, and a double underline for attention. Hover
+adds a quiet tint. Unopened pinned apps do not get a running indicator.
+The marks use geometry as well as color; the style adds no animations and
+does not modify font size, animation speed, or accessibility settings.
+
+Only the translucent panel artwork is overridden. The theme asks Plasma to
+use Dusk Glass for missing assets, including its opaque panel art. Keeping a
+fully opaque panel is supported. Choose your prior Plasma Style to undo;
+nothing automatically switches themes. This source option is not a new
+installed-VM screenshot or part of any previously verified image.
+
+The Task Manager states follow [KDE's native SVG element contract](https://develop.kde.org/docs/plasma/theme/theme-elements/#widgetstaskssvg).

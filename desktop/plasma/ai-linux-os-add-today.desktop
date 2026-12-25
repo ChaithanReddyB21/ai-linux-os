@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Add a Today Task
+GenericName=Dusk quick task entry
+Comment=Add one task to Dusk Today without opening Workbench
+Keywords=Dusk;Today;Task;Quick Add;To-do;Workbench;
+Icon=/usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg
+TryExec=/usr/bin/kdialog
+Exec=/usr/bin/python3 -I -B /usr/libexec/ai-linux-os-add-today.py
+Terminal=false
+Categories=Utility;
+StartupNotify=false

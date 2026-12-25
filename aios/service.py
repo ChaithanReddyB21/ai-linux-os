@@ -3,12 +3,54 @@ from __future__ import annotations
 
 import importlib.util
 import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 
 
 def _available(name: str) -> bool:
     return importlib.util.find_spec(f"aios.{name}") is not None
 
+
+def project_week(path: Path, *, now: datetime | None = None) -> dict:
+    """Project upcoming wall-time reminders, without ticking or moving any cursor."""
+    from .routines import DEFAULT_TZ, _find, _id, _stamp, _title, _utc, _zone
+    instant, zone = _utc(now), _zone(DEFAULT_TZ)
+    first = instant.astimezone(zone).date()
+    days = [(first + timedelta(days=i)).isoformat() for i in range(7)]
+    end = datetime.combine(first + timedelta(days=7), time.min, zone).astimezone(UTC)
+    # Expanding recurrence rules is intentionally on demand, never part of
+    # idle polling. A partial view is explicitly marked and cannot be exported.
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("SELECT * FROM routine_schedule WHERE paused=0 ORDER BY id LIMIT 1025").fetchall()
+    events, pending, unknown = [], 0, 0
+    for row in rows[:1024]:
+        try:
+            cursor = _utc(datetime.fromisoformat(row["next_at"]))
+            weekdays = [int(d) for d in row["days"]]
+            routine_id, title = _id(row["id"]), _title(row["title"])
+            pending += int(cursor < instant)
+            anchor = max(instant, cursor)
+            # Never enumerate before a skipped/advanced cursor. Importantly,
+            # do not infer dates by adding 24h to a UTC occurrence.
+            if anchor >= end:
+                continue
+            at = _find(row["at"], row["tz"], weekdays, anchor, inclusive=True)
+            projected = []
+            while at < end:
+                local = at.astimezone(zone)
+                projected.append({"id": routine_id, "title": title, "utc": _stamp(at),
+                                  "day": local.date().isoformat(), "clock": local.strftime("%H:%M"),
+                                  "source_zone": row["tz"], "source_clock": row["at"]})
+                at = _find(row["at"], row["tz"], weekdays, at)
+            events.extend(projected)
+        except (TypeError, ValueError, OverflowError):
+            unknown += 1
+    events.sort(key=lambda event: (event["utc"], event["id"]))
+    return {"zone": DEFAULT_TZ, "days": days, "as_of": _stamp(instant),
+            "events": events[:512], "omitted": max(0, len(events) - 512),
+            "more_schedules": len(rows) > 1024, "unknown": unknown, "pending": pending}
 
 class LocalService:
     def __init__(self, state_dir: Path) -> None:
@@ -39,6 +81,11 @@ class LocalService:
         if self.usage is not None:
             result["usage"] = {"available": True, **self.usage.summary()}
         return result
+
+    def week(self) -> dict:
+        if self.routines is None:
+            raise ValueError("Routine store unavailable")
+        return project_week(self.routines.path)
 
     def command(self, data: dict) -> dict:
         if self.routines is None:

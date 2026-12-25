@@ -1,0 +1,346 @@
+# Appended to launcher_observations.py by the private owner-only host profile.
+# Never installed in product images. Only the locked test user can reach here.
+from contextlib import contextmanager
+import pwd
+import subprocess
+import time
+
+ACCOUNT = "duskkiosk"
+TARGET = "DUSK_LAUNCH_NONCE"
+READY = "REGISTERED_LAUNCH_ACTIVE_DOCUMENT_AI_OFF"
+GATES = ("GUEST", "SESSION", "ENTRY", "FRESH", "DISPATCH", "LISTENER", "BROWSER",
+         "DOCUMENT", "ACCESSIBILITY", "HISTORY", "AI", "CHANGED", "RECEIPT")
+
+
+class Gate(Exception):
+    pass
+
+
+# Observation reads that used to lose their origin in the single GUEST receipt.
+# Unlike ordinary Gate failures, these exceptions must NEVER enter poll/retry.
+READ_ERRORS = (OSError, ValueError, IndexError, KeyError, subprocess.SubprocessError, RuntimeError, ImportError)
+PHASES = ("OBS_HOME", "OBS_BRIDGE", "OBS_ISOLATION", "OBS_SESSION", "OBS_ENTRY", "OBS_FRESH",
+          "OBS_ATSPI", "OBS_CLOCK", "OBS_DISPATCH", "OBS_RECHECK", "OBS_PROCS", "OBS_DOCUMENT",
+          "OBS_HISTORY", "OBS_AI")
+
+
+class ObservationFault(Exception):
+    pass
+
+
+@contextmanager
+def phase(code):
+    try:
+        yield
+    except Gate as err:
+        if err.args != ("GUEST",):
+            raise
+    except READ_ERRORS:
+        pass
+    else:
+        return
+    # Only the fixed phase identifier leaves this frame; never exception text.
+    raise ObservationFault(code) from None
+
+
+def require(ok, label):
+    if not ok:
+        raise Gate(label)
+
+
+def call(*args):
+    return subprocess.check_output(args, stdin=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=5,
+                                   text=True).strip()
+
+
+def session(uid, runtime, name):
+    env = os.environ
+    with phase("OBS_ISOLATION"):
+        user = pwd.getpwuid(uid)
+        require(user.pw_name == ACCOUNT and user.pw_uid >= 1000
+                and Path("/proc/self/status").read_text().split("CapEff:")[1].splitlines()[0].strip().strip("0") == ""
+                and Path("/sys/fs/selinux/enforce").read_text().strip() == "1"
+                and Path("/run/ostree-booted").exists() and Path("/sys/firmware/efi").is_dir()
+                and {i.name for i in Path("/sys/class/net").iterdir()} == {"lo"}, "GUEST")
+    require(name and re.fullmatch(r"wayland-[0-9]+", name)
+            and env.get("XDG_RUNTIME_DIR") == str(runtime) and runtime.is_dir()
+            and runtime.stat().st_uid == uid and stat.S_IMODE(runtime.stat().st_mode) == 0o700
+            and all(p.is_socket() and p.stat().st_uid == uid for p in (runtime / name, runtime / "bus"))
+            and env.get("DBUS_SESSION_BUS_ADDRESS") == "unix:path=" + str(runtime / "bus")
+            and env.get("XDG_SESSION_TYPE") == "wayland"
+            and "KDE" in env.get("XDG_CURRENT_DESKTOP", "").split(":"), "SESSION")
+    sid = call("/usr/bin/loginctl", "show-seat", "seat0", "--property=ActiveSession", "--value")
+    require(re.fullmatch(r"[a-zA-Z0-9]+", sid) and env.get("XDG_SESSION_ID", sid) == sid, "SESSION")
+    fields = dict(x.split("=", 1) for x in call("/usr/bin/loginctl", "show-session", sid).splitlines() if "=" in x)
+    expect = dict(User=str(uid), Name=ACCOUNT, Seat="seat0", Type="wayland", Class="user",
+                  Active="yes", Remote="no", State="active", LockedHint="no", Service="plasmalogin-autologin")
+    require(all(fields.get(k) == v for k, v in expect.items()), "SESSION")
+    owners = []
+    for target, exe in (("org.kde.KWin", "kwin_wayland"), ("org.kde.plasmashell", "plasmashell")):
+        pid = call("/usr/bin/busctl", "--user", "--auto-start=no", "--timeout=3s", "call",
+                   "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                   "GetConnectionUnixProcessID", "s", target)
+        require(re.fullmatch("u [1-9][0-9]*", pid), "SESSION")
+        proc = Path("/proc") / pid[2:]
+        require(proc.stat().st_uid == uid and (proc / "comm").read_text().strip() == exe, "SESSION")
+        owners.append((int(pid[2:]), pid_start((proc / "stat").read_bytes())))
+    return sid, tuple(owners)
+
+
+def ff_parent(proc):
+    if (proc / "comm").read_text().strip() not in ("firefox", "firefox-bin"):
+        return False
+    exe = (proc / "exe").resolve(strict=True)
+    if str(exe) not in ("/usr/lib64/firefox/firefox", "/usr/lib64/firefox/firefox-bin",
+                        "/usr/lib/firefox/firefox", "/usr/lib/firefox/firefox-bin"):
+        return False
+    info = exe.stat()
+    return (info.st_uid == 0 and stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022
+            and b"-contentproc" not in (proc / "cmdline").read_bytes().split(b"\0"))
+
+
+def own_procs(uid):
+    for proc in Path("/proc").iterdir():
+        if proc.name.isdecimal():
+            try:
+                if proc.stat().st_uid == uid:
+                    yield proc
+            except FileNotFoundError:
+                continue
+
+
+def check_fresh(uid, home):
+    for item in (home / ".mozilla/firefox", home / ".config/mozilla/firefox",
+                 home / ".local/state/ai-linux-os"):
+        require(not os.path.lexists(item), "FRESH")
+    for proc in own_procs(uid):
+        try:
+            require((proc / "cmdline").read_bytes() != WORKBENCH_ARGS and not ff_parent(proc), "FRESH")
+        except FileNotFoundError:
+            continue
+
+
+def scope_entries(data, runtime, display, home):
+    if len(data) > 262144:
+        return False
+    entries = data.split(b"\0")
+    pairs = {}
+    for row in entries:
+        k, eq, v = row.partition(b"=")
+        if not eq:
+            continue
+        if k in pairs:
+            return False
+        pairs[k] = v
+    if any(pairs.get(k.encode()) != str(v).encode() for k, v in (
+            ("WAYLAND_DISPLAY", display), ("XDG_RUNTIME_DIR", runtime),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + str(runtime / "bus")))):
+        return False
+    if not home:
+        return True
+    allowed = {str(home).encode(), ("/home/" + ACCOUNT).encode()}
+    if pairs.get(b"HOME") not in allowed:
+        return False
+    return all(pairs.get(key) in ({None, b""} | {x + suffix for x in allowed}) for key, suffix in (
+        (b"XDG_STATE_HOME", b"/.local/state"), (b"XDG_CONFIG_HOME", b"/.config"),
+        (b"XDG_DATA_HOME", b"/.local/share")))
+
+
+def scoped(proc, runtime, display, home=None):
+    try:
+        with (proc / "environ").open("rb") as f:
+            data = f.read(262145)
+        return (same_inode(os.stat(proc / "ns/net"), os.stat("/proc/self/ns/net"))
+                and scope_entries(data, runtime, display, home))
+    except OSError:
+        return False
+
+
+def same_inode(a, b):
+    return a.st_dev == b.st_dev and a.st_ino == b.st_ino
+
+
+def owns_places(proc, db):
+    wanted = db.stat()
+    for n, link in enumerate((proc / "fd").iterdir()):
+        if n >= 2048:
+            return False
+        try:
+            if same_inode(wanted, link.stat()):
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def active_document(at, pid):
+    desktop = at.get_desktop(0)
+    if not desktop or desktop.get_child_count() > 96:
+        return False
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if not app or app.get_process_id() != pid or not 0 < app.get_child_count() <= 32:
+            continue
+        for j in range(app.get_child_count()):
+            window = app.get_child_at_index(j)
+            if not window or window.get_role() != at.Role.FRAME:
+                continue
+            states = window.get_state_set()
+            if not all(states.contains(s) for s in (at.StateType.ACTIVE, at.StateType.SHOWING, at.StateType.VISIBLE)):
+                continue
+            todo = [(window, 0)]
+            visited = 0
+            while todo and visited < 256:
+                node, depth = todo.pop()
+                visited += 1
+                if node.get_role() == at.Role.DOCUMENT_WEB and node.get_name() == TITLE:
+                    state = node.get_state_set()
+                    if state.contains(at.StateType.SHOWING) and state.contains(at.StateType.VISIBLE):
+                        return True
+                children = node.get_child_count()
+                if depth < 12 and 0 < children <= 96:
+                    for k in range(children):
+                        child = node.get_child_at_index(k)
+                        if child:
+                            todo.append((child, depth + 1))
+    return False
+
+
+def sample(uid, runtime, name, home, tick, since, at):
+    with phase("OBS_PROCS"):
+        listeners, browsers = [], []
+        for proc in own_procs(uid):
+            try:
+                if (proc / "cmdline").read_bytes() == WORKBENCH_ARGS:
+                    result = package_listener(proc, uid, tick)
+                    if result and scoped(proc, runtime, name, home):
+                        listeners.append((int(proc.name), *result))
+                if ff_parent(proc) and scoped(proc, runtime, name, home):
+                    birth = pid_start((proc / "stat").read_bytes())
+                    if birth > tick:
+                        browsers.append((int(proc.name), birth))
+            except FileNotFoundError:
+                continue
+        require(len(listeners) == 1, "LISTENER")
+        require(len(browsers) == 1, "BROWSER")
+        app, browser = listeners[0], browsers[0]
+        pid, port = browser[0], app[-1]
+    with phase("OBS_DOCUMENT"):
+        require(active_document(at, pid), "DOCUMENT")
+    with phase("OBS_HISTORY"):
+        places = [db for r in (home / ".mozilla/firefox", home / ".config/mozilla/firefox")
+                  for db in r.glob("*/places.sqlite") if owns_places(Path("/proc") / str(pid), db)
+                  and firefox_visit(db, uid, port, since, time.time_ns() // 1000)]
+        require(len(places) == 1, "HISTORY")
+    with phase("OBS_AI"):
+        require(loopback_ready(port) and not any(os.path.lexists(home / ".local/state/ai-linux-os" / f)
+                    for f in ("usage.sqlite3", "usage.sqlite3-wal", "usage.sqlite3-journal", "usage.sqlite3-shm")), "AI")
+    with phase("OBS_HISTORY"):
+        return app, browser, (places[0].stat().st_dev, places[0].stat().st_ino)
+
+
+def consume(signal, uid):
+    try:
+        result = bridge_bytes(signal, uid, len(TARGET))
+    except (OSError, ValueError):
+        raise Gate("RECEIPT") from None
+    if result is None:
+        return False
+    require(result == TARGET.encode("ascii"), "RECEIPT")
+    return True
+
+
+def observe(runtime, uid, home):
+    with phase("OBS_HOME"):
+        display = os.environ.get("WAYLAND_DISPLAY")
+        require(home == Path("/var/home") / ACCOUNT and pwd.getpwuid(uid).pw_name == ACCOUNT
+                and home.is_dir() and home.stat().st_uid == uid, "GUEST")
+    with phase("OBS_BRIDGE"):
+        until = time.monotonic() + 1320
+        while not consume(Path("/run/dusk-launch-bridge") / ("go-" + TARGET), uid):
+            require(time.monotonic() < until, "RECEIPT")
+            time.sleep(1)
+    with phase("OBS_SESSION"):
+        identity = session(uid, runtime, display)
+    with phase("OBS_ENTRY"):
+        require(registered_entry(home), "ENTRY")
+    with phase("OBS_FRESH"):
+        check_fresh(uid, home)
+    with phase("OBS_ATSPI"):
+        try:
+            import gi
+            gi.require_version("Atspi", "2.0")
+            from gi.repository import Atspi
+            Atspi.set_timeout(2200, 3500)
+        except (ImportError, ValueError, AttributeError):
+            raise Gate("ACCESSIBILITY") from None
+    with phase("OBS_CLOCK"):
+        # CLOCK_BOOTTIME is /proc/PID/stat's timebase (including suspend).
+        tick = time.clock_gettime_ns(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK") // 10**9
+        # A legitimate very fast spawn in the same jiffy cannot beat a strict cutoff.
+        time.sleep(2 / os.sysconf("SC_CLK_TCK"))
+        since = time.time_ns() // 1000
+    with phase("OBS_DISPATCH"):
+        env = {"HOME": str(home), "USER": ACCOUNT, "LOGNAME": ACCOUNT, "PATH": "/usr/bin", "LANG": "C.UTF-8",
+               "XDG_SESSION_ID": identity[0], "XDG_CURRENT_DESKTOP": "KDE", "XDG_SESSION_TYPE": "wayland",
+               "XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": display,
+               "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + str(runtime / "bus")}
+        require(subprocess.run(KDE_DISPATCH, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=15, check=False).returncode == 0, "DISPATCH")
+    first = None
+    issue = "LISTENER"
+    until = time.monotonic() + 120
+    while time.monotonic() < until:
+        try:
+            with phase("OBS_RECHECK"):
+                require(session(uid, runtime, display) == identity, "CHANGED")
+            candidate = sample(uid, runtime, display, home, tick, since, Atspi)
+            if candidate == first:
+                with phase("OBS_RECHECK"):
+                    require(session(uid, runtime, display) == identity, "CHANGED")
+                return
+            first = candidate
+        except Gate as err:
+            issue = err.args[0]
+            if issue in ("CHANGED", "SESSION", "GUEST"):
+                raise
+            first = None
+        time.sleep(1.5)
+    raise Gate(issue)
+
+
+def outcome(runtime, uid):
+    try:
+        with phase("OBS_HOME"):
+            home = Path(pwd.getpwuid(uid).pw_dir).resolve(strict=True)
+        observe(runtime, uid, home)
+        return READY
+    except Gate as err:
+        return err.args[0] if len(err.args) == 1 and err.args[0] in GATES else "GUEST"
+    except ObservationFault as err:
+        return err.args[0] if len(err.args) == 1 and err.args[0] in PHASES else "GUEST"
+    except READ_ERRORS:
+        return "GUEST"
+
+
+def guest_main():
+    uid = os.getuid()
+    runtime = Path("/run/user") / str(uid)
+    require(uid == os.geteuid() and 1000 <= uid < 60000 and pwd.getpwuid(uid).pw_name == ACCOUNT
+            and re.fullmatch(r"[a-f0-9]{32}", TARGET)
+            and Path("/run/ostree-booted").exists()
+            and Path("/sys/fs/selinux/enforce").read_text().strip() == "1"
+            and {p.name for p in Path("/sys/class/net").iterdir()} == {"lo"}, "GUEST")
+    receipt = Path("/run/dusk-launch-bridge") / ("receipt-" + TARGET)
+    result = outcome(runtime, uid)
+    os.umask(0o077)
+    pending = receipt.with_suffix(".pending")
+    with pending.open("x") as f:
+        f.write(result)
+    os.link(pending, receipt)
+    pending.unlink()
+
+
+if __name__ == "__main__":
+    guest_main()

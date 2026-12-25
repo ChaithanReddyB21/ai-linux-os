@@ -1,0 +1,9 @@
+{
+    "KPlugin": {
+        "Id": "dusk-glass",
+        "Name": "Dusk Glass",
+        "Description": "Frosted indigo panels with an opaque fallback",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "5.0"
+}

@@ -1,6 +1,6 @@
 # Generated *context* only: run python3 os/build.py, not podman build .
-# Fedora Kinoite 45.20261214.0, linux/amd64. Refresh deliberately; see docs/BUILD-IMAGE.md.
-FROM quay.io/fedora/fedora-kinoite@sha256:447a48a902055630daa595912468d04172439470fcb0c6ecb3560c5f47a6496a
+# Fedora Kinoite 45.20261225.0, linux/amd64. Refresh deliberately; see docs/BUILD-IMAGE.md.
+FROM quay.io/fedora/fedora-kinoite@sha256:4be8daae2b3d94b20e827a22a073e468de43047d31c1c99bffc9c53318abc83c
 LABEL org.opencontainers.image.title="AI Linux OS - Workbench alpha" \
       org.opencontainers.image.description="Local development build based on Fedora Kinoite. Not an official Fedora image."
 
@@ -11,15 +11,35 @@ COPY ai-linux-os /usr/bin/ai-linux-os
 COPY ai-linux-os.desktop /usr/share/applications/ai-linux-os.desktop
 COPY payload/ui/mark.svg /usr/share/icons/hicolor/scalable/apps/ai-linux-os.svg
 COPY desktop/plasma/ai-linux-os-agent-desk.desktop /usr/share/applications/ai-linux-os-agent-desk.desktop
+COPY desktop/plasma/ai-linux-os-add-today.desktop /usr/share/applications/ai-linux-os-add-today.desktop
+COPY desktop/plasma/ai-linux-os-add-today.py /usr/libexec/ai-linux-os-add-today.py
 COPY desktop/plasma/layout.js /usr/share/ai-linux-os/dusk/layout.js
 COPY desktop/plasma/Dusk.png /usr/share/ai-linux-os/dusk/Dusk.png
+# Optional native Plasma Style, not a global theme or default.
+COPY desktop/plasma/dusk-glass/metadata.json /usr/share/plasma/desktoptheme/dusk-glass/metadata.json
+COPY desktop/plasma/dusk-glass/plasmarc /usr/share/plasma/desktoptheme/dusk-glass/plasmarc
+COPY desktop/plasma/dusk-glass/colors /usr/share/plasma/desktoptheme/dusk-glass/colors
+COPY desktop/plasma/dusk-glass/widgets/panel-background.svg /usr/share/plasma/desktoptheme/dusk-glass/widgets/panel-background.svg
+COPY desktop/plasma/dusk-glass/translucent/widgets/panel-background.svg /usr/share/plasma/desktoptheme/dusk-glass/translucent/widgets/panel-background.svg
+COPY desktop/plasma/dusk-glass/solid/widgets/panel-background.svg /usr/share/plasma/desktoptheme/dusk-glass/solid/widgets/panel-background.svg
+COPY desktop/plasma/dusk-glass/opaque/widgets/panel-background.svg /usr/share/plasma/desktoptheme/dusk-glass/opaque/widgets/panel-background.svg
+# Optional Horizon extends Glass without changing its pinned historical assets.
+COPY desktop/plasma/dusk-horizon/metadata.json /usr/share/plasma/desktoptheme/dusk-horizon/metadata.json
+COPY desktop/plasma/dusk-horizon/plasmarc /usr/share/plasma/desktoptheme/dusk-horizon/plasmarc
+COPY desktop/plasma/dusk-horizon/colors /usr/share/plasma/desktoptheme/dusk-horizon/colors
+COPY desktop/plasma/dusk-horizon/widgets/tasks.svg /usr/share/plasma/desktoptheme/dusk-horizon/widgets/tasks.svg
+COPY desktop/plasma/dusk-horizon/translucent/widgets/panel-background.svg /usr/share/plasma/desktoptheme/dusk-horizon/translucent/widgets/panel-background.svg
+# Install inert user units only. Do not enable them or install presets.
+COPY desktop/systemd/dusk-routine.service /usr/lib/systemd/user/dusk-routine.service
+COPY desktop/systemd/dusk-routine.timer /usr/lib/systemd/user/dusk-routine.timer
 RUN chmod 0755 /usr/bin/ai-linux-os /usr/share/ai-linux-os /usr/share/ai-linux-os/dusk && \
     cd /usr/lib/ai-linux-os && \
     /usr/bin/python3 -B -Es -c "import sqlite3, sys, zoneinfo; assert sys.version_info >= (3, 12); zoneinfo.ZoneInfo('Asia/Kolkata')" && \
     test -s ui/index.html && test -s ui/styles.css && test -s ui/app.js && \
     /usr/bin/python3 -B -Es -m aios --help >/dev/null && \
     command -v xdg-open && command -v firefox && \
+    test -f /usr/bin/kdialog && test -x /usr/bin/kdialog && \
     test -s /usr/share/ai-linux-os/dusk/layout.js && test -s /usr/share/ai-linux-os/dusk/Dusk.png && \
     desktop-file-validate /usr/share/applications/ai-linux-os.desktop \
-        /usr/share/applications/ai-linux-os-agent-desk.desktop && \
+        /usr/share/applications/ai-linux-os-agent-desk.desktop /usr/share/applications/ai-linux-os-add-today.desktop && \
     bootc container lint

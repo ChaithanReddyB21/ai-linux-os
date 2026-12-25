@@ -1,6 +1,12 @@
 # Building and proving the Kinoite alpha
 
-**Source recipe, not a tested disk.** The current Windows checkout can validate and exercise the staged Workbench. It cannot produce or boot a Fedora disk by itself. All Linux commands below are for a separate disposable x86-64 Linux builder, NOT the Windows PC. No release, remote registry, automatic updater or hardware certification is implied.
+**Development source, not a distributable OS release.** The current Windows checkout can validate and exercise the staged Workbench. It cannot produce or boot a Fedora disk by itself. All Linux commands below are for a separate disposable x86-64 Linux builder, NOT the Windows PC. No release, remote registry, automatic updater or hardware certification is implied.
+
+## 2026-12-23: private VM validation checkpoint
+
+The [private-disk validation run](https://github.com/ChaithanReddyB21/ai-linux-os/actions/runs/51255339676) composed the disk from Fedora Kinoite 45.20261223.0 (now removed upstream; not the replacement base below) and verified the standalone QCOW2 export. Two cold UEFI boots passed, as did the installed Graphite desktop/dock check. A real user timer delivered the test reminder once across two epochs and stayed opted out after disabling it. These results are for that disposable VM, not bare-metal machines.
+
+The separate registered KDE launch check did **not** pass: its private observer reported `PRIVATE_LAUNCHER_GUEST`. It did not establish that the registered menu item opens the correct active Firefox document. The next check preserves the Dusk runtime bytes and isolates the observation that fails, but refreshes the removed upstream base; a diagnostic is not a fix for the desktop and does not reproduce the old guest byte for byte. No VM image is distributed.
 
 ## 1. Local checks (Windows or Linux, Python 3.12+)
 
@@ -15,10 +21,11 @@ Run from the repository root. Substitute `python3` for `python` on Linux.
 
 ## 2. Pinned inputs and build contract
 
-The [Fedora Kinoite registry](https://quay.io/repository/fedora/fedora-kinoite?tab=tags) reported the following **2026-12-14** snapshot for tag 45:
+The [Fedora Kinoite registry](https://quay.io/repository/fedora/fedora-kinoite?tab=tags) returned this **2026-12-25** snapshot:
 
-- Version 45.20261214.0. Multi-platform index: `sha256:6f643008131e50b1262e71ad95a5cec1d8cbbd94b0e740ba51ff9d3583fa393d`.
-- Pinned linux/amd64 child: `sha256:447a48a902055630daa595912468d04172439470fcb0c6ecb3560c5f47a6496a` ([manifest](https://quay.io/api/v1/repository/fedora/fedora-kinoite/manifest/sha256:447a48a902055630daa595912468d04172439470fcb0c6ecb3560c5f47a6496a)). Registry labels: containers.bootc=1 and ostree.bootable=true. Reported packages include bootc 1.17.1, kernel 7.3.8, Plasma 6.8.4, Python 3.15.2, Firefox and tzdata. These are metadata checks, not boot evidence.
+- The rolling `:45` index had SHA-256 `8072732ca3fde3f94e0806c783e14ee31096f4e87c21cc8a643ebab48a0f1ab1`. Its linux/amd64 child was `sha256:4be8daae2b3d94b20e827a22a073e468de43047d31c1c99bffc9c53318abc83c`. Only the immutable child reference is used by the recipe.
+- The 37,649-byte child manifest and 10,658-byte config matched their descriptors by digest and size. The config digest was `sha256:0655f5d9e06e6c8b3115eeeb8ebac80babd13ce4f4a596d65615dab7b8fff95b` with `linux/amd64`, `containers.bootc=1` and version label `45.20261225.0`. The 65 layer descriptors total 3,358,410,979 compressed bytes; validating descriptors does not validate the layer bodies. Do not treat the version label as a registry tag.
+- The prior Dec 22 child returned HTTP 404 on Dec 23; the Dec 23 index and amd64 child returned HTTP 404 on Dec 25. Rolling tags carry no retention promise; recheck this exact manifest and config immediately before queueing. Abort on any change or missing blob; never replace the digest at runtime. These metadata checks are not publisher-signature verification, a full layer pull, or a guest boot.
 
 The digest identifies exact input bytes; it does not authenticate the publisher. Refresh deliberately: verify the supported Fedora version, registry origin, signatures, amd64 digest and bootc labels first, update the FROM line, then rerun every gate. Never silently fall back to a rolling tag. There is no package-manager install step inside the derivative.
 

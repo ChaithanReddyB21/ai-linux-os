@@ -5,6 +5,7 @@ const nav = Array.from(document.querySelectorAll('nav a'));
 const view = byId('view');
 const routes = {
   'today': ['Today', '', renderToday],
+  'week': ['Week', 'The next seven days · Times in Asia/Kolkata', renderWeek],
   'routines': ['Routines', 'Recurring reminders on this PC', renderRoutines],
   'usage': ['Usage', 'Local API ledger · All recorded calls', renderUsage],
   'agent-desk': ['Agent Desk', 'Guest desktop status', renderAgent],
@@ -170,6 +171,67 @@ function confirmSkip(row, id) {
   }, {once:true});
   dialog.showModal();
 }
+// RoutineStore.today() uses the Asia/Kolkata civil day regardless of the browser timezone.
+const agendaZone = 'Asia/Kolkata';
+const agendaDay = new Intl.DateTimeFormat('en-CA', {timeZone:agendaZone,
+  year:'numeric',month:'2-digit',day:'2-digit'});
+const agendaTime = new Intl.DateTimeFormat('en-GB', {timeZone:agendaZone,
+  hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const agendaDateTime = new Intl.DateTimeFormat('en-GB', {timeZone:agendaZone,
+  month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'});
+function epoch(value) {
+  // Service fields are timezone-aware ISO timestamps; never interpret an ambiguous local time.
+  return typeof value === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : NaN;
+}
+function brief(items, schedules, asOf) {
+  const day = agendaDay.format(asOf);
+  const body = tag('div','panel brief');
+  if (items) {
+    const open = items.filter(row => !row.done);
+    const older = open.filter(row => {
+      const created = epoch(row.created_at);
+      return Number.isFinite(created) && created < asOf && agendaDay.format(created) !== day;
+    }).length;
+    const done = items.length - open.length;
+    body.append(tag('p','brief-lead', open.length ? number(open.length) +
+      (open.length === 1 ? ' open task' : ' open tasks') : 'No open tasks',
+      older ? ' · ' + number(older) + ' carried over' : '', ' · ' + number(done) + ' completed.'));
+  } else {
+    body.append(tag('p','brief-lead','Task totals unavailable.'));
+  }
+  if (!schedules) {
+    body.append(tag('p','','Reminder schedule unavailable.'));
+    return group('Daily brief', body);
+  }
+  const active = schedules.filter(row => !row.paused);
+  const known = active.map(row => ({row, when:epoch(row.next_at)}))
+    .filter(x => Number.isFinite(x.when)).sort((a,b) => a.when - b.when);
+  const todays = known.filter(x => agendaDay.format(x.when) === day);
+  if (todays.length) {
+    const list = tag('ol','brief-list');
+    for (const {row,when} of todays) {
+      const time = tag('time','brief-time',agendaTime.format(when));
+      time.dateTime = row.next_at;
+      list.append(tag('li','',time,tag('div','',tag('span','brief-title',row.title),
+        when <= asOf ? tag('small','','Due at last refresh; not yet posted') : null)));
+    }
+    body.append(tag('h3','brief-label','Today’s scheduled reminders'),list);
+  } else {
+    body.append(tag('p','',known.length === active.length ?
+      'No next reminders scheduled for today.' : 'No reminders with a reported time today.'));
+  }
+  const future = known.find(x => x.when > asOf && agendaDay.format(x.when) !== day);
+  if (future) body.append(tag('p','', 'Next after today: ',
+    future.row.title + ' · ' + agendaDateTime.format(future.when)));
+  const earlier = known.filter(x => x.when < asOf && agendaDay.format(x.when) !== day).length;
+  if (earlier) body.append(tag('p','',number(earlier) + (earlier === 1 ? ' earlier reminder is' :
+    ' earlier reminders are') + ' still due at last refresh.'));
+  if (active.length !== known.length) body.append(tag('p','','Some reminder times are unavailable.'));
+  const manage = tag('a','brief-manage','Manage routines');
+  manage.href = '#routines';
+  body.append(manage);
+  return group('Daily brief',body,'Times in Asia/Kolkata');
+}
 function taskRow(item) {
   const done = item.done;
   return tag('li','row task',tag('span',done ? 'finished' : 'muted',icon(done ? 'check' : 'clock')),
@@ -224,8 +286,10 @@ function renderToday() {
   const agent = snapshot.agent;
   const usage = snapshot.usage;
   const content = tag('div','stack');
+  content.append(brief(items,schedules,(checked || new Date()).getTime()));
   if (items) content.append(writable() ? taskForm : readOnly());
   const links = tag('div','panel',
+    link('week','calendar','Week','Preview the next seven days'),
     link('routines','loop','Routines', !schedules ? 'Unavailable' : !schedules.length ?
       'None scheduled' : schedules.filter(r=>!r.paused).length + ' active · ' +
       schedules.filter(r=>r.paused).length + ' paused'),
@@ -244,12 +308,6 @@ function renderToday() {
         number(filtered.length)));
     }
   }
-  const next = schedules?.filter(row => !row.paused && typeof row.next_at === 'string' &&
-    Number.isFinite(Date.parse(row.next_at))).sort((a,b) => Date.parse(a.next_at) - Date.parse(b.next_at))[0];
-  if (next) {
-    content.append(group('Next reminder', tag('div','panel',
-      link('routines','loop',next.title,dateLabel(next.next_at)))));
-  }
   return tag('div','columns',content,group('On this PC',links));
 }
 function scheduleLabel(row) {
@@ -259,6 +317,112 @@ function scheduleLabel(row) {
       days.some(n=>!Number.isInteger(n) || !names[n])) return missing;
   return (new Set(days).size === 7 ? 'Daily' : days.map(n=>names[n]).join(', ')) +
     ' · ' + text(row.at) + ' ' + text(row.tz);
+}
+// A Week snapshot is deliberately fetched only when the user opens Week.
+let weekState = null;
+async function fetchWeek(state) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch('/api/week', {mode:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal});
+    if (!res.ok) throw new Error();
+    const w = await res.json();
+    if (!isRecord(w) || w.zone !== agendaZone || !Number.isFinite(epoch(w.as_of)) ||
+        !Array.isArray(w.days) || w.days.length !== 7 || new Set(w.days).size !== 7 ||
+        !w.days.every(d => /^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d))) ||
+        !Array.isArray(w.events) || !w.events.every(e => isRecord(e) && Number.isSafeInteger(e.id) &&
+          e.id > 0 && text(e.title,'') && w.days.includes(e.day) && Number.isFinite(epoch(e.utc)) &&
+          /^\d\d:\d\d$/.test(e.clock) && text(e.source_zone,'') && text(e.source_clock,'')) ||
+        ![w.pending,w.unknown,w.omitted].every(n => Number.isSafeInteger(n) && n >= 0) ||
+        typeof w.more_schedules !== 'boolean') throw new Error();
+    state.value = w;
+  } catch { state.error = true; }
+  finally {
+    clearTimeout(timeout);
+    if (state === weekState && location.hash === '#week') render();
+  }
+}
+function weekFile(w) {
+  const utc = value => new Date(value).toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z');
+  const escape = s => s.replace(/\\/g,'\\\\').replace(/[\r\n]+/g,'\\n').replace(/([,;])/g,'\\$1');
+  // Fold at octet boundaries, never in the middle of a Unicode code point.
+  const encoder = new TextEncoder();
+  function fold(line) {
+    let result='', used=0;
+    for (const ch of line) {
+      const size=encoder.encode(ch).length;
+      if (used+size > 75) { result += '\r\n '; used=1; }
+      result+=ch; used+=size;
+    }
+    return result;
+  }
+  const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Dusk//Week Agenda//EN','CALSCALE:GREGORIAN'];
+  for (const event of w.events) {
+    const when=utc(event.utc);
+    lines.push('BEGIN:VEVENT','UID:r'+event.id+'-'+when+'@dusk.local','DTSTAMP:'+utc(w.as_of),
+      'DTSTART:'+when,'SUMMARY:'+escape(event.title),'TRANSP:TRANSPARENT','END:VEVENT');
+  }
+  return [...lines,'END:VCALENDAR'].map(fold).join('\r\n')+'\r\n';
+}
+function reviewWeekExport(w) {
+  const dialog=tag('dialog',''), heading=tag('h2','','Save this week?');
+  heading.id='week-file-title'; dialog.setAttribute('aria-labelledby',heading.id);
+  const cancel=tag('button','','Cancel'), save=tag('button','primary','Download calendar file');
+  cancel.autofocus=true;
+  cancel.addEventListener('click',()=>dialog.close());
+  save.addEventListener('click',()=>{
+    const url=URL.createObjectURL(new Blob([weekFile(w)],{type:'text/calendar;charset=utf-8'}));
+    const a=tag('a',''); a.href=url; a.download='Dusk-Week-'+w.days[0]+'.ics'; a.hidden=true;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url), 1000);
+    dialog.close();
+    feedback('Calendar download requested. No calendar was connected or changed.');
+  });
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.append(heading,tag('p','',number(w.events.length)+' scheduled times, with reminder titles, will be included in an .ics file. Nothing is synced or sent.'),tag('div','actions',cancel,save));
+  document.body.append(dialog); dialog.showModal();
+}
+function renderWeek() {
+  if (!weekState) {
+    const current={};
+    weekState=current;
+    fetchWeek(current);
+  }
+  if (weekState.error) return empty('Week unavailable','Refresh to retry. No reminders were changed.');
+  const w=weekState.value;
+  if (!w) { const status=tag('p','','Reading the schedule…'); status.setAttribute('role','status'); return status; }
+  const partial=w.unknown>0 || w.more_schedules || w.omitted>0;
+  const body=tag('div','agenda-week');
+  const intro=tag('div','',tag('h2','','Upcoming reminders'),tag('p','','From now through the next six days. Scheduled times are not proof of delivery.'));
+  const toolbar=tag('div','agenda-toolbar',intro);
+  if (w.events.length && !partial) {
+    const exportButton=tag('button','','Export week…');
+    exportButton.addEventListener('click',()=>{ if (!loading && weekState?.value===w) reviewWeekExport(w); });
+    toolbar.append(exportButton);
+  }
+  body.append(toolbar);
+  if (w.pending) body.append(tag('p','note',number(w.pending)+' overdue '+(w.pending===1?'schedule has':'schedules have')+
+    ' a pending occurrence. Past times are not included in this preview.'));
+  if (partial) body.append(tag('p','note','Partial schedule. '+[
+    w.unknown ? number(w.unknown)+' unreadable rule(s).' : '',
+    w.more_schedules ? 'More than 1,024 active schedules.' : '',
+    w.omitted ? number(w.omitted)+' additional times not shown.' : '',
+    'Calendar export is unavailable until the preview is complete.'
+  ].filter(Boolean).join(' ')));
+  const dayFmt=new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'short',timeZone:'UTC'});
+  for (const [i,day] of w.days.entries()) {
+    const items=w.events.filter(e=>e.day===day), list=tag('ol','');
+    for (const event of items) {
+      const t=tag('time','',event.clock); t.dateTime=event.utc;
+      list.append(tag('li','',t,tag('div','',tag('strong','',event.title),
+        event.source_zone===w.zone?null:tag('small','','Scheduled at '+event.source_clock+' '+event.source_zone))));
+    }
+    const h=tag('h2','',(i===0?'Today · ':'')+dayFmt.format(new Date(day+'T12:00:00Z')));
+    h.id='agenda-day-'+i;
+    const section=tag('section','panel agenda-day',h,items.length ? list : tag('p','',partial?'No reminders shown.':'No upcoming reminders.'));
+    section.setAttribute('aria-labelledby',h.id); body.append(section);
+  }
+  return body;
 }
 function renderRoutines() {
   const rows = records('routines');
@@ -306,7 +470,7 @@ function render() {
   }
   byId('heading').textContent = title;
   byId('subtitle').textContent = subtitle || (checked || new Date()).toLocaleDateString('en-GB',
-    {weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Kolkata'});
+    {weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:agendaZone});
   byId('scene').toggleAttribute('hidden',page !== 'today');
   document.title = title + ' · Workbench';
   byId('build').textContent = snapshot ? 'Version ' + text(snapshot.version, 'unknown') : 'Local Workbench';
@@ -329,6 +493,7 @@ async function refresh() {
       throw new Error('format');
     requiresRefresh = false;
     snapshot = data;
+    weekState = null; // discard old projection, never mix refreshes
     checked = new Date();
     issue = null;
     byId('signal').dataset.state = 'ready';

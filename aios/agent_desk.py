@@ -126,9 +126,20 @@ class AgentDesk:
         self._lease: Lease | None = None
         self._last_frame = 0
         self._sending: int | None = None
+        # One process-local, payload-free receipt. Never remember coordinates,
+        # frame IDs or keys, and never infer a completed guest action from Stop.
+        self._input_result = "none"
+        self._unconfirmed_inputs = 0
+        self._channel = "not_configured" if backend is None else "never_opened"
 
     def _advance(self, state: str) -> int:
         # Caller holds _lock. Revoke locally BEFORE waiting for a guest reply.
+        if self._sending is not None:
+            if self._input_result == "awaiting_ack":
+                self._input_result = "unconfirmed"
+                self._unconfirmed_inputs += 1
+            elif self._input_result == "admitted":
+                self._input_result = "not_dispatched"
         self._cancel.set()
         self._cancel = Event()
         self._epoch += 1
@@ -142,14 +153,28 @@ class AgentDesk:
 
     def _status(self) -> dict:
         self._expire()
-        connected = self._state in ("ready", "controlled", "switching")
+        # A close request is not a guest close acknowledgement. None projects
+        # as unknown in Workbench rather than a false "not connected".
+        connected = (None if self._channel in ("opening", "closing", "close_unconfirmed")
+                     else self._channel == "open_acknowledged")
+        reason = self._reason
+        if self._unconfirmed_inputs:
+            reason = (reason + " " if reason else "") + (
+                "Earlier input may already have reached the guest. Do not retry it automatically.")
+        elif not reason and self._channel == "open_acknowledged":
+            reason = "The channel acknowledged opening. This is not a live desktop check."
         return {
             "available": self._state in ("idle", "ready", "controlled"),
             "connected": connected,
             "state": self._state,
             "owner": self._lease.owner if self._lease is not None else "none",
             "epoch": self._epoch,
-            "reason": self._reason,
+            "reason": reason,
+            "channel_evidence": self._channel,
+            "owner_scope": "local_control_lease",
+            "guest_running": None,  # lifecycle/power status is not this broker's capability
+            "last_input_outcome": self._input_result,
+            "unconfirmed_input_count": self._unconfirmed_inputs,
             "guest_only": True,
         }
 
@@ -188,6 +213,7 @@ class AgentDesk:
             if self._state != "idle":
                 raise DeskError(self._reason or "A fresh guest session is required.")
             epoch = self._advance("starting")
+            self._channel = "opening"
 
         def connect(backend: GuestBackend, deadline: float, cancel: Event) -> bool:
             view = backend.open(deadline, cancel)
@@ -205,6 +231,7 @@ class AgentDesk:
             if epoch != self._epoch:
                 raise DeskError("Guest start revoked.")
             self._state = "ready"
+            self._channel = "open_acknowledged"
             return self._status()
 
     def _switch(self, owner: str, ttl_s: float) -> Lease | None:
@@ -253,8 +280,26 @@ class AgentDesk:
             _validate(event, self._view, self._last_frame)
             self._last_frame = event.frame_id
             self._sending = epoch = self._epoch
+            self._input_result = "admitted"
+
+        def dispatch(backend: GuestBackend, deadline: float, cancel: Event) -> bool:
+            # _run serializes adapters. Distinguish merely waiting for that
+            # slot from handing the action to a backend. Mark before releasing
+            # _lock; conflate racing writes with uncertainty, never success.
+            with self._lock:
+                if (epoch != self._epoch or cancel.is_set()
+                        or monotonic() >= min(deadline, lease.expires_at)):
+                    return False
+                self._input_result = "awaiting_ack"
+            return backend.send(epoch, event, deadline, cancel)
+
         try:
-            self._run(epoch, lease.expires_at, lambda b, d, c: b.send(epoch, event, d, c))
+            self._run(epoch, lease.expires_at, dispatch)
+            with self._lock:
+                self._expire()
+                if epoch != self._epoch:
+                    raise DeskError("Guest operation revoked.")
+                self._input_result = "confirmed"
         finally:
             with self._lock:
                 self._sending = None
@@ -270,17 +315,25 @@ class AgentDesk:
             self._cancel.set()
             self._view = None
             self._reason = reason
+            if opened:
+                self._channel = "closing"
+        channel_closed = False
         if opened and backend is not None:
             # Never queue Stop behind a hung write. The adapter must support abort.
             deadline = monotonic() + self._timeout
             try:
                 if _bounded(lambda: backend.close(deadline), deadline) is not True:
                     raise DeskError("Missing close confirmation.")
+                channel_closed = True
             except DeskError:
-                reason = "Control revoked locally. Guest shutdown unconfirmed."
+                reason = "Control revoked locally. Guest channel closure unconfirmed."
         with self._lock:
+            if opened:
+                self._channel = "close_acknowledged" if channel_closed else "close_unconfirmed"
             self._state = "fault" if reason else "stopped"
-            self._reason = reason
+            self._reason = reason or (
+                "Control channel closed. Guest shutdown was not checked." if opened
+                else "No guest channel was opened.")
             return self._status()
 
     def stop(self) -> dict:

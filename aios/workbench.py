@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -46,7 +47,7 @@ def make_server(
     ui: Path,
     status: Status = default_status,
     port: int = 0,
-    *, command: Command | None = None,
+    *, command: Command | None = None, week: Status | None = None,
 ) -> ThreadingHTTPServer:
     root = ui.resolve()
     command_token = secrets.token_urlsafe(32)
@@ -138,6 +139,17 @@ def make_server(
             except ValueError:
                 self._reply(400, "text/plain", b"Invalid request")
                 return
+            if path == "/api/week":
+                if self.path != "/api/week" or week is None:
+                    self.error_json(404, "Week agenda unavailable")
+                    return
+                try:
+                    body = json.dumps(week(), allow_nan=False).encode("utf-8")
+                except (ValueError, TypeError, OSError, sqlite3.Error):
+                    self.error_json(503, "Week agenda unavailable")
+                else:
+                    self._reply(200, "application/json", body)
+                return
             if path == "/api/status":
                 try:
                     data = dict(status())
@@ -173,11 +185,20 @@ def make_server(
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)
 
 
-def main() -> int:
-    from .service import LocalService, STORE_ERRORS
+def _open_desktop(url: str) -> None:
+    """Request one browser window without blocking the listener's accept loop."""
+    try:
+        if webbrowser.open(url, new=1):
+            return
+    except (webbrowser.Error, OSError):
+        pass
+    print("Could not open your browser automatically. Open the local address printed above.",
+          file=sys.stderr, flush=True)
 
+
+def main() -> int:
     parser = argparse.ArgumentParser(description="AI Linux OS local Workbench")
-    parser.add_argument("--state-dir", type=Path, default=default_state_dir())
+    parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--port", type=int, default=0)
     launch = parser.add_mutually_exclusive_group()
     launch.add_argument("--open", action="store_true", help="Open Workbench in your local browser")
@@ -185,7 +206,9 @@ def main() -> int:
                         help="Open the read-only Agent Desk view in your local browser")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("status")
-    sub.add_parser("run-due")
+    run_due = sub.add_parser("run-due")
+    run_due.add_argument("--quiet", action="store_true",
+                         help="Tick only the existing private routine database; omit task details")
     sub.add_parser("list-routines")
     add = sub.add_parser("add-routine")
     add.add_argument("title")
@@ -197,6 +220,13 @@ def main() -> int:
     for command in ("pause-routine", "resume-routine", "skip-routine", "complete-today"):
         sub.add_parser(command).add_argument("id", type=int)
     args = parser.parse_args()
+    if args.state_dir is None:
+        args.state_dir = default_state_dir()
+    if args.command == "run-due" and args.quiet:
+        from .__main__ import run_quiet
+        return run_quiet(args.state_dir)
+
+    from .service import LocalService, STORE_ERRORS
     try:
         service = LocalService(args.state_dir)
         if args.command == "status":
@@ -242,7 +272,9 @@ def main() -> int:
             stop.wait(30)
 
     ui = Path(__file__).resolve().parent.parent / "ui"
-    with make_server(ui, service.project_status, args.port, command=service.command if service.routines is not None else None) as server:
+    with make_server(ui, service.project_status, args.port,
+                     command=service.command if service.routines is not None else None,
+                     week=service.week if service.routines is not None else None) as server:
         thread = threading.Thread(target=tick_loop, name="routine-poll", daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}/"
@@ -251,7 +283,10 @@ def main() -> int:
         print(url, flush=True)
         try:
             if args.open or args.open_agent_desk:
-                webbrowser.open(url, new=1)
+                # A desktop controller may wait for the page or even for the
+                # browser to close. Keep serving until the user stops Workbench.
+                threading.Thread(target=_open_desktop, args=(url,),
+                                 name="open-workbench", daemon=True).start()
             server.serve_forever()
         except KeyboardInterrupt:
             return 0

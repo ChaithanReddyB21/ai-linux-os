@@ -1,0 +1,178 @@
+"""Offline two-checkpoint routine fixture. No real user or running scheduler.
+
+For a NEW test-only cold-boot pair, call installed_checkpoint after the outer
+installed-disk checks. Never add this to the established phase-1 proof.
+"""
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+import hashlib
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import sys
+from uuid import UUID
+
+
+SOURCE = "79f2886820ba26dd2b1b3a5946e4029bc4db2aaad69259813769140fed3c1ab6"
+INIT = "ac37d63d42f15b14e35c9cb9cea179cd1f882db0092c4f53a93d80695db70027"
+DUE = datetime(2032, 1, 2, 8, 30, tzinfo=UTC)
+EARLY = DUE - timedelta(microseconds=1)
+STAMP = "2032-01-02T08:30:00.000000Z"
+NEXT = "2032-01-03T08:30:00.000000Z"
+TITLE = "Synthetic Dusk cold boot check"
+SCHEDULE = dict(id=1, title=TITLE, at="08:30", tz="UTC", days=list(range(7)),
+                missed="latest", paused=False, next_at=STAMP)
+ENTRY = dict(id=1, title=TITLE, routine_id=1, scheduled_at=STAMP,
+             created_at=STAMP, completed_at=None, done=False)
+RUN = dict(routine_id=1, scheduled_at=STAMP, window_start=STAMP,
+           recorded_at=STAMP, status="posted")
+
+
+def _need(value):
+    if not value:
+        raise ValueError("routine checkpoint rejected")
+
+
+def _private(path, directory, device):
+    # Only the outer, systemd-managed StateDirectory may be a symlink.
+    st = path.lstat()
+    shape = stat.S_ISDIR(st.st_mode) if directory else (
+        stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 < st.st_size <= 1_048_576)
+    _need(shape and st.st_uid == os.geteuid() and st.st_dev == device
+          and stat.S_IMODE(st.st_mode) == (0o700 if directory else 0o600))
+
+
+def _sync(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _audit(store, db, posted):
+    _need(store.list() == [{**SCHEDULE, "next_at": NEXT if posted else STAMP}])
+    _need(store.history() == ([RUN] if posted else []))
+    _need(store.today("UTC", now=DUE, include_overdue=False) == ([ENTRY] if posted else []))
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+        _need(con.execute("PRAGMA integrity_check").fetchall() == [("ok",)])
+        _need(not con.execute("PRAGMA foreign_key_check").fetchall())
+        counts = con.execute("SELECT (SELECT count(*) FROM routine_schedule), "
+                             "(SELECT count(*) FROM routine_run), "
+                             "(SELECT count(*) FROM routine_entry)").fetchone()
+        _need(counts == (1, int(posted), int(posted)))
+
+
+def _boot(value):
+    parsed = UUID(value)
+    _need(str(parsed) == value and parsed.version == 4)
+
+
+def _seal(nonce, boot, db):
+    # The host must carry this value independently from the first checkpoint.
+    prefix = f"DUSK-ROUTINE-1:{nonce}:{boot}:{SOURCE}:".encode("ascii")
+    return hashlib.sha256(prefix + db.read_bytes()).hexdigest()
+
+
+def _run(store_class, state, nonce, phase, boot, prior=None):
+    """Internal seam for process-only tests; caller supplies a private test directory."""
+    _need(re.fullmatch("[0-9a-f]{32}", nonce) and state.name == "dusk-check-" + nonce)
+    _need(type(phase) is int and phase in (1, 2))
+    _boot(boot)
+    state = state.resolve(strict=True)
+    device = state.stat().st_dev
+    _private(state, True, device)
+    folder = state / "routine-check"
+    db = folder / "fixture.sqlite3"
+    if phase == 1:
+        _need(prior is None)
+        folder.mkdir(mode=0o700)  # Exclusive, never reuse an earlier run.
+        _private(folder, True, device)
+        with db.open("xb") as f:
+            os.fchmod(f.fileno(), 0o600)
+        store = store_class(db)
+        _need(store.add(TITLE, "08:30", tz="UTC", missed="latest", now=EARLY) == SCHEDULE)
+        _need(store.tick(now=EARLY) == [])
+        _audit(store, db, False)
+        _private(db, False, device)
+        _need(list(folder.iterdir()) == [db])
+        for path in (db, folder, state):
+            _sync(path)
+        return "ROUTINE_SEEDED", boot, _seal(nonce, boot, db)
+
+    tag, old_boot, seal = prior
+    _boot(old_boot)
+    _need(tag == "ROUTINE_SEEDED" and old_boot != boot)
+    _private(folder, True, device)
+    _need(list(folder.iterdir()) == [db])
+    _private(db, False, device)
+    _need(_seal(nonce, old_boot, db) == seal)  # Before any SQLite open or schema creation.
+    store = store_class(db)
+    _audit(store, db, False)
+    _need(store.tick(now=EARLY) == [])
+    _need(store.tick(now=DUE) == [ENTRY])
+    _need(store.tick(now=DUE) == [])
+    reopened = store_class(db)
+    _need(reopened.tick(now=DUE) == [])
+    _audit(reopened, db, True)
+    _private(db, False, device)
+    _need(list(folder.iterdir()) == [db])
+    _sync(db)
+    _sync(folder)
+    return "ROUTINE_DUE_ONCE", boot, seal
+
+
+def _pinned_store(payload):
+    # Hash the LF-normalized pinned checkout and its staged LF form identically.
+    for name, expected in (("__init__", INIT), ("routines", SOURCE)):
+        source = payload / "aios" / (name + ".py")
+        data = source.read_text(encoding="utf-8-sig").encode()
+        _need(hashlib.sha256(data).hexdigest() == expected)
+    sys.path.insert(0, str(payload))
+    try:
+        from aios import routines
+        _need(Path(routines.__file__).resolve() == payload / "aios/routines.py")
+        return routines.RoutineStore
+    finally:
+        sys.path.pop(0)
+
+
+def installed_checkpoint(nonce, phase, prior=None):
+    """Guest only. Rely on the existing outer nonadmin, private-network and disk checks."""
+    _need(sys.flags.isolated and sys.dont_write_bytecode and os.geteuid() != 0)
+    _need(re.fullmatch("[0-9a-f]{32}", nonce))
+    state = Path(os.environ["STATE_DIRECTORY"])
+    _need(state == Path("/var/lib") / ("dusk-check-" + nonce))
+    _need(state.stat().st_dev == Path("/sysroot").stat().st_dev)
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    store_class = _pinned_store(Path("/usr/lib/ai-linux-os"))
+    return _run(store_class, state, nonce, phase, boot, prior)
+
+
+def _checkpoint_in_state(state, nonce, phase, boot, prior_boot, checkpoint):
+    # Restore data, never Python code, from the independent guest StateDirectory.
+    proof = state / "routine-check.seal"
+    previous = None
+    if phase == 1:
+        _need(prior_boot is None and not os.path.lexists(proof))
+    else:
+        _need(phase == 2 and prior_boot != boot)
+        _boot(prior_boot)
+        _private(proof, False, state.stat().st_dev)
+        seal = proof.read_bytes().decode("ascii")
+        _need(re.fullmatch("[0-9a-f]{64}", seal))
+        previous = ("ROUTINE_SEEDED", prior_boot, seal)
+    outcome = checkpoint(nonce, phase, previous)
+    _need(outcome[1] == boot)
+    if phase == 1:
+        with proof.open("xb") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(outcome[2].encode("ascii"))
+            f.flush()
+            os.fsync(f.fileno())
+        _sync(state.resolve(strict=True))
+    return "DUSK-ROUTINE:" + nonce + ":" + str(phase) + ":" + ":".join(outcome)
+
+print(_checkpoint_in_state(state, nonce, phase, boot, old_boot if phase == 2 else None, installed_checkpoint), flush=True)

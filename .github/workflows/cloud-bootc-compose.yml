@@ -1,0 +1,1077 @@
+name: Dusk offline Workbench, Trial and Today proof
+on:
+  push:
+    branches: [cloud-dusk-frame]
+permissions: {}
+concurrency:
+  group: cloud-bootc-compose
+  cancel-in-progress: false
+jobs:
+  compose:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/cloud-dusk-frame' &&
+      github.repository == 'ChaithanReddyB21/ai-linux-os' &&
+      github.repository_owner == 'ChaithanReddyB21' &&
+      github.event.repository.visibility == 'public' && github.event.repository.private == false &&
+      github.event.repository.fork == false && github.event.deleted == false &&
+      github.actor == 'ChaithanReddyB21' && github.triggering_actor == 'ChaithanReddyB21' &&
+      github.event.before == '8064d0cd7751d70a2cb69c91c8cf2f86370eb51c' &&
+      vars.DUSK_PHASE1_APPROVED_PACKAGE_SHA == '3b080cf2384005ec173fa8bd8a26c1c59ab6583a' &&
+      vars.DUSK_PHASE1_APPROVED_HEAD_SHA == github.sha &&
+      github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+      toJSON(github.event.created) == 'false' && toJSON(github.event.forced) == 'false' &&
+      toJSON(github.event.deleted) == 'false' && github.run_attempt == '1' &&
+      contains(fromJSON('["","false"]'), vars.ACTIONS_RUNNER_DEBUG) &&
+      contains(fromJSON('["","false"]'), vars.ACTIONS_STEP_DEBUG)
+    # Disabled unless the owner approves this exact package and wrapper via
+    # repository variables. Only the first non-debug direct owner push from
+    # this reviewed predecessor may execute the private Phase 1 proof.
+    env:
+      DUSK_PHASE1_ADMIT: >-
+        ${{ github.event.before == '8064d0cd7751d70a2cb69c91c8cf2f86370eb51c' &&
+            vars.DUSK_PHASE1_APPROVED_PACKAGE_SHA == '3b080cf2384005ec173fa8bd8a26c1c59ab6583a' &&
+            github.sha == vars.DUSK_PHASE1_APPROVED_HEAD_SHA &&
+            github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+            toJSON(github.event.created) == 'false' && toJSON(github.event.forced) == 'false' &&
+            toJSON(github.event.deleted) == 'false' && github.run_attempt == '1' &&
+            contains(fromJSON('["","false"]'), vars.ACTIONS_RUNNER_DEBUG) &&
+            contains(fromJSON('["","false"]'), vars.ACTIONS_STEP_DEBUG) &&
+            contains(fromJSON('["","false"]'), secrets.ACTIONS_RUNNER_DEBUG) &&
+            contains(fromJSON('["","false"]'), secrets.ACTIONS_STEP_DEBUG) && '1' || '0' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Admit the exact private proof before any builder setup
+        id: admission
+        env:
+          HOSTING: ${{ runner.environment }}
+          APPROVED_HEAD: ${{ vars.DUSK_PHASE1_APPROVED_HEAD_SHA }}
+          APPROVED_PACKAGE: ${{ vars.DUSK_PHASE1_APPROVED_PACKAGE_SHA }}
+          BEFORE: ${{ github.event.before }}
+          GIT_TERMINAL_PROMPT: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          reject() { printf '%s\n' 'BLOCKED PHASE1_ADMISSION' >&3; exit 1; }
+          [[ "${DUSK_PHASE1_ADMIT:-}" == 1 && -z "${RUNNER_DEBUG:-}" &&
+             "${HOSTING:-}" == github-hosted && "${RUNNER_OS:-}" == Linux &&
+             "${RUNNER_ARCH:-}" == X64 && "${APPROVED_HEAD:-}" =~ ^[0-9a-f]{40}$ &&
+             "$APPROVED_HEAD" == "${GITHUB_SHA:-}" &&
+             "${APPROVED_PACKAGE:-}" == '3b080cf2384005ec173fa8bd8a26c1c59ab6583a' && "${BEFORE:-}" == '8064d0cd7751d70a2cb69c91c8cf2f86370eb51c' ]] || reject
+          # Only public commit objects; no checkout, candidate code, package install or VM.
+          # GitHub expressions cannot inspect raw parents or use secrets in jobs.<id>.if.
+          trap reject ERR
+          tmp=$(mktemp -d "$RUNNER_TEMP/dusk-admit.XXXXXXXX")
+          trap 'rm -rf -- "$tmp"' EXIT
+          git init -q --bare "$tmp/repo"
+          cd "$tmp/repo"
+          timeout 90 git -c credential.helper= fetch --no-tags --depth=1 \
+            https://github.com/ChaithanReddyB21/ai-linux-os.git "$APPROVED_PACKAGE" "$GITHUB_SHA"
+          parent_header() {
+            git --no-replace-objects cat-file commit "$1" |
+              awk 'BEGIN { header=1 } header && /^$/ { header=0 } header && /^parent / { print substr($0,8) }'
+          }
+          [[ "$(parent_header "$GITHUB_SHA")" == "$APPROVED_PACKAGE" &&
+             "$(parent_header "$APPROVED_PACKAGE")" == "$BEFORE" ]] || reject
+          printf '%s\n' 'PASS PHASE1_OWNER_ADMISSION' >&3
+      - name: Check hosted runner, loop support, space and QEMU
+        id: preflight
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          test -x /usr/bin/podman
+          pod=(sudo -n /usr/bin/podman)
+          store=/var/lib/containers/storage
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphRoot}}')" == "$store" ]]
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphDriverName}}')" == overlay ]]
+          space() {
+            local kib
+            kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
+            [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
+          }
+          gate=STORAGE_INITIAL
+          space 49152
+          [[ $(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}') -ge 262144 ]]
+          [[ $(sudo -n stat -c '%d' "$store") == $(stat -c '%d' "$RUNNER_TEMP") ]]
+          [[ $(findmnt -n -o FSTYPE --target "$RUNNER_TEMP") == ext4 ]]
+          [[ -c /dev/loop-control ]]
+          sudo -n losetup --find | grep -Eq '^/dev/loop[0-9]+$'
+          echo 'PASS HOST_LOOP_AND_SPACE' >&3
+          gate=QEMU_TOOLS
+          timeout 120s sudo -n apt-get -qq update
+          packages=(qemu-utils qemu-system-x86 ovmf)
+          if [[ "$DUSK_PHASE1_ADMIT" == 1 ]]; then
+            [[ -z "${RUNNER_DEBUG:-}" ]]
+            packages+=(skopeo)
+          fi
+          timeout 240s sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -yq install \
+            --no-install-recommends "${packages[@]}"
+          command -v qemu-img qemu-system-x86_64
+          echo 'PASS QEMU_TOOLS' >&3
+      - name: Verify Dusk source and pinned boot verifier
+        id: source
+        env:
+          DUSK_PHASE1_BEFORE: ${{ github.event.before }}
+          DUSK_PHASE1_HEAD: ${{ vars.DUSK_PHASE1_APPROVED_HEAD_SHA }}
+          DUSK_PHASE1_PACKAGE: ${{ vars.DUSK_PHASE1_APPROVED_PACKAGE_SHA }}
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+          DUSK_UART0_ONCE: >-
+            ${{ github.event_name == 'push' && github.ref == 'refs/heads/cloud-dusk-frame' &&
+            github.repository == 'ChaithanReddyB21/ai-linux-os' && github.repository_owner == 'ChaithanReddyB21' &&
+            github.actor == 'ChaithanReddyB21' && github.triggering_actor == 'ChaithanReddyB21' &&
+            github.event.before == '99bd923208b2c480d3b3f11b09ee4e1fc425c379' && github.event.after == github.sha &&
+            toJSON(github.event.created) == 'false' && toJSON(github.event.forced) == 'false' &&
+            toJSON(github.event.deleted) == 'false' && github.run_attempt == '1' && runner.debug == '' &&
+            contains(fromJSON('["","false"]'), vars.ACTIONS_RUNNER_DEBUG) &&
+            contains(fromJSON('["","false"]'), vars.ACTIONS_STEP_DEBUG) &&
+            contains(fromJSON('["","false"]'), secrets.ACTIONS_RUNNER_DEBUG) &&
+            contains(fromJSON('["","false"]'), secrets.ACTIONS_STEP_DEBUG) && '1' || '0' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PINNED_SOURCE
+          work=$(mktemp -d "$RUNNER_TEMP/dusk.XXXXXXXX")
+          cd "$work"
+          source_sha=3b080cf2384005ec173fa8bd8a26c1c59ab6583a
+          git init -q src
+          cd src
+          timeout 90 git -c credential.helper= fetch --no-tags --depth=1 \
+            https://github.com/ChaithanReddyB21/ai-linux-os.git "$source_sha" "$GITHUB_SHA"
+          git checkout -q --detach "$source_sha"
+          [[ "$(git rev-parse HEAD)" == "$source_sha" ]]
+          if [[ "$DUSK_PHASE1_ADMIT" == 1 ]]; then
+            gate=PHASE1_OWNER_TRANSITION
+            [[ -z "${RUNNER_DEBUG:-}" && "$DUSK_PHASE1_BEFORE" =~ ^[0-9a-f]{40}$ &&
+               "$DUSK_PHASE1_HEAD" =~ ^[0-9a-f]{40}$ && "$DUSK_PHASE1_PACKAGE" =~ ^[0-9a-f]{40}$ ]]
+            [[ "$DUSK_PHASE1_PACKAGE" == "$source_sha" && "$DUSK_PHASE1_HEAD" == "$GITHUB_SHA" ]]
+            # Only this two-commit fast-forward is supported. Unshallowing or
+            # consulting a branch tip could admit a different source transition.
+            parent_header() {
+              git --no-replace-objects cat-file commit "$1" |
+                awk 'BEGIN { header=1 } header && /^$/ { header=0 } header && /^parent / { print substr($0,8) }'
+            }
+            [[ "$(parent_header "$GITHUB_SHA")" == "$source_sha" &&
+               "$(parent_header "$source_sha")" == "$DUSK_PHASE1_BEFORE" ]]
+            printf 'phase1_package=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
+          fi
+          git show "$GITHUB_SHA:tools/cloud-bootc-plan/validate.py" > "$work/validate.py"
+          echo 'b5ed0f072c9717ce119625d8aaec1daa475576906f4d143c186b19a3148d155b  ../validate.py' | sha256sum --check --status
+          base=quay.io/fedora/fedora-kinoite@sha256:4be8daae2b3d94b20e827a22a073e468de43047d31c1c99bffc9c53318abc83c
+          [[ $(tr -d '\r' < os/Containerfile | awk '$1=="FROM" {print $2}') == "$base" ]]
+          tag=localhost/ai-linux-os:dev-5dc9b5ccfd15a041
+          [[ $(python3 -I -B os/build.py check | awk '{print $NF}') == "$tag" ]]
+          gate=PLAN_TAG_PREFLIGHT
+          python3 -I -B -c 'import runpy,sys; sys.exit(0 if runpy.run_path(sys.argv[1]).get("TAG") == sys.argv[2] else 1)' "$work/validate.py" "$tag" 3>&-
+          echo 'PASS PLAN_TAG_PREFLIGHT' >&3
+          echo 'PASS PINNED_DUSK_SOURCE' >&3
+
+          gate=BOOT_CHECK_SOURCE
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/boot.py" > "$work/boot.py"
+          echo '11a42a5761f02805ac76f778d91642f7cbb0909f068ce9bbd8676fa87b88795a  ../boot.py' | sha256sum --check --status
+          [[ -r /usr/share/OVMF/OVMF_CODE_4M.fd && -r /usr/share/OVMF/OVMF_VARS_4M.fd ]]
+          echo 'PASS PINNED_BOOT_CHECK' >&3
+          gate=ROUTINE_CHECK_SOURCE
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/routine_pair.py" > "$work/routine_pair.py"
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/routine_guest.py.in" > "$work/routine_guest.py.in"
+          printf '%s\n' \
+            '0a5a1a91b53d9a87e132b48b80fa8deb0fe6630749bb556118368de6b6e025d1  ../routine_pair.py' \
+            'e96cb1cf05c2d6e1f9a163ef26485231ea098349470f462d0595aa56bf371be1  ../routine_guest.py.in' | sha256sum --check --status
+          [[ "$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" \
+            /usr/bin/python3 -I -B "$work/routine_pair.py" --preflight 3>&-)" == 'PASS STATIC_ROUTINE_PAYLOAD 22638 56794 NO_VM' ]]
+          echo 'PASS PINNED_ROUTINE_PREFLIGHT' >&3
+          uart0_armed=0
+          console_preflight() {
+            local helper
+            for helper in dusk_boot_console.py dusk_boot_console_transport.py dusk_boot_console_preflight.py; do
+              git show "$GITHUB_SHA:tools/cloud-bootc-compose/$helper" > "$work/$helper" || return 1
+            done
+            printf '%s\n' \
+              '526398094e32a84861f9653531b6166ca2a313a727fccb0527c304b03d3ddff9  ../dusk_boot_console.py' \
+              'bbb2820366ffbb2c9db905227a3e9f7696eac9451839e2d8bf0dfdcee4ea15e8  ../dusk_boot_console_transport.py' \
+              '312311e1710af3ff30d6766089d1fba861492db62a783f44113bc4330d25a1e4  ../dusk_boot_console_preflight.py' | sha256sum --check --status || return 1
+            timeout -k 2s 12s env -i PATH=/usr/bin:/bin HOME="$work" \
+              /usr/bin/python3 -I -B "$work/dusk_boot_console_preflight.py" "$work" 3>&-
+          }
+          if [[ "$DUSK_UART0_ONCE" == 1 && -z "${RUNNER_DEBUG:-}" ]] && console_preflight; then
+            uart0_armed=1
+            echo 'PASS UART0_HOST_PREFLIGHT' >&3
+          fi
+          printf 'uart0_armed=%s\n' "$uart0_armed" >> "$GITHUB_OUTPUT"
+          gate=BOOT_TIMEOUT_REGRESSION
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_boot_timeout.py" > "$work/test_boot_timeout.py"
+          echo '0d65be08661b4b85f7b39f5bb410bbd156d0ec0e629207b2f6f1536266435377  ../test_boot_timeout.py' | sha256sum --check --status
+          timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_boot_timeout.py"
+          echo 'PASS BOOT_TIMEOUT_REGRESSION' >&3
+          gate=TRIAL_MARKER_REGRESSION
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_trial_markers.py" > "$work/test_trial_markers.py"
+          echo 'e7dd2db863979bbdb0961fd46e699df718dd1f15886d17d2852d58e82fb8a76c  ../test_trial_markers.py' | sha256sum --check --status
+          timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_trial_markers.py"
+          echo 'PASS TRIAL_MARKER_REGRESSION' >&3
+          gate=PLASMA_CHECK_SOURCE
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/plasma.py" > "$work/plasma.py"
+          echo 'fb71821d6a24cbfb9a9c83ac73b444310fd6ecc99decd932418970a3a5e0580d  ../plasma.py' | sha256sum --check --status
+          echo 'PASS PINNED_PLASMA_CHECK' >&3
+          gate=TIMER_HELPERS_SOURCE
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_overlay.py" > "$work/timer_overlay.py"
+          echo '9db27613ed3900ebf6072885d5aa0caa5d4732170ddef0f9fc9cb0de5921c69a  ../timer_overlay.py' | sha256sum --check --status
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/timer_login_ready.py.in" > "$work/timer_login_ready.py.in"
+          echo 'eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  ../timer_login_ready.py.in' | sha256sum --check --status
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/guest_timer_probe.py" > "$work/guest_timer_probe.py"
+          echo 'aad103192d7d0c9059bf080d28d080686b09065cb4a54e85a174131812a9c937  ../guest_timer_probe.py' | sha256sum --check --status
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_timer_overlay.py" > "$work/test_timer_overlay.py"
+          echo '05f3c1b1146ce0cdb114a81e4d4000f9e26f4a5865dba8fad9b97132d17ca344  ../test_timer_overlay.py' | sha256sum --check --status
+          gate=TIMER_PAYLOAD_PREFLIGHT
+          shape=$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -I -B "$work/timer_overlay.py" --preflight 3>&-)
+          [[ "$shape" =~ ^PASS[[:space:]]STATIC_TIMER_OVERLAY[[:space:]]([1-9][0-9]{0,4})[[:space:]]NO_VM$ ]]
+          [[ "${BASH_REMATCH[1]}" -le 57343 ]]
+          echo 'PASS PINNED_TIMER_PAYLOAD_PREFLIGHT' >&3
+          gate=TIMER_OVERLAY_REGRESSION
+          timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -I -B -c 'import runpy,sys; p=sys.argv[1]; sys.path.insert(0,p); sys.argv=["test_timer_overlay.py"]; runpy.run_path(p+"/test_timer_overlay.py",run_name="__main__")' "$work" 3>&-
+          echo 'PASS TIMER_OVERLAY_REGRESSION' >&3
+          gate=PLASMA_OBSERVER_REGRESSION
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_observer.py" > "$work/test_observer.py"
+          echo 'a52342bf75fbd4b22139d0bf33d0c1b5c3a1e0db5fa38173f33f5202edf4d95b  ../test_observer.py' | sha256sum --check --status
+          timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_observer.py"
+          echo 'PASS PLASMA_OBSERVER_REGRESSION' >&3
+          gate=PLASMA_CAPTURE_REGRESSION
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/test_capture.py" > "$work/test_capture.py"
+          echo 'c0e772760a5574b2a54cdd873c57478f8a20e371ca860ddc8ae7b604d5e45f96  ../test_capture.py' | sha256sum --check --status
+          timeout 30s env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -s -B "$work/test_capture.py"
+          echo 'PASS PLASMA_CAPTURE_REGRESSION' >&3
+          stage=$(basename "$work")
+          [[ "$stage" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          printf 'stage=%s\n' "$stage" >> "$GITHUB_OUTPUT"
+      - name: Build and lint the Dusk container
+        id: payload
+        env:
+          DUSK_PHASE1_PACKAGE: ${{ steps.source.outputs.phase1_package }}
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          source_sha=3b080cf2384005ec173fa8bd8a26c1c59ab6583a
+          cd "$work/src"
+          [[ "$(git rev-parse HEAD)" == "$source_sha" ]]
+          changes=$(git status --porcelain --untracked-files=all)
+          [[ -z "$changes" ]]
+          test -x /usr/bin/podman
+          pod=(sudo -n /usr/bin/podman)
+          store=/var/lib/containers/storage
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphRoot}}')" == "$store" ]]
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphDriverName}}')" == overlay ]]
+          space() {
+            local kib
+            kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
+            [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
+          }
+          tag=localhost/ai-linux-os:dev-5dc9b5ccfd15a041
+          gate=SOURCE_OCI_HOST
+          timeout -k 5s 30s env PATH=/usr/bin:/bin /usr/bin/python3 -I -B os/build.py image --dry-run 3>&-
+          echo 'PASS SOURCE_OCI_HOST' >&3
+          gate=SOURCE_OCI_STAGE
+          TMPDIR="$work" /usr/bin/python3 -I -B -c 'import os,tempfile; assert tempfile.gettempdir() == os.environ["TMPDIR"]' 3>&-
+          timeout -k 5s 60s env PATH=/usr/bin:/bin TMPDIR="$work" /usr/bin/python3 -I -B os/build.py smoke 3>&-
+          echo 'PASS SOURCE_OCI_STAGE' >&3
+          gate=SOURCE_OCI_BASE_PIN
+          base=quay.io/fedora/fedora-kinoite@sha256:4be8daae2b3d94b20e827a22a073e468de43047d31c1c99bffc9c53318abc83c
+          [[ $(tr -d '\r' < os/Containerfile | awk '$1=="FROM" {print $2}') == "$base" ]]
+          gate=SOURCE_OCI_BASE_PULL
+          timeout -k 10s 600s "${pod[@]}" pull --platform linux/amd64 --tls-verify=true "$base" 3>&-
+          echo 'PASS SOURCE_OCI_BASE_PULL' >&3
+          gate=SOURCE_OCI_BASE_INSPECT
+          timeout -k 5s 30s "${pod[@]}" image inspect "$base" 3>&- | \
+            jq -se --arg digest "${base#*@}" '
+              length == 1 and (.[0] | type == "array" and length == 1 and
+              (.[0] | .Os == "linux" and .Architecture == "amd64" and .Digest == $digest))' 3>&-
+          echo 'PASS SOURCE_OCI_BASE_INSPECT' >&3
+          gate=SOURCE_OCI_BUILD
+          if timeout -k 10s 800s env PATH=/usr/bin:/bin TMPDIR="$work" /usr/bin/python3 -I -B os/build.py image 3>&-; then
+            echo 'PASS SOURCE_OCI_BUILD' >&3
+          else
+            rc=$?
+            case "$rc" in
+              124) echo 'BLOCKED SOURCE_OCI_BUILD_TIMEOUT' >&3 ;;
+              137) echo 'BLOCKED SOURCE_OCI_BUILD_KILLED' >&3 ;;
+              *) echo 'BLOCKED SOURCE_OCI_BUILD' >&3 ;;
+            esac
+            exit "$rc"
+          fi
+          gate=SOURCE_OCI_INSPECT
+          inspect_id() {
+            "${pod[@]}" image inspect "$1" | jq -er \
+              '.[0] | select(.Architecture == "amd64" and .Os == "linux") |
+               (.Id // .ID) | sub("^sha256:";"") | select(test("^[a-f0-9]{64}$"))'
+          }
+          iid=$(inspect_id "$tag" 3>&-)
+          [[ "$iid" =~ ^[a-f0-9]{64}$ ]]
+          # Unarmed pushes retain the original image handoff, without claiming
+          # an independent bytes check or supplying an archived-image output.
+          if [[ "$DUSK_PHASE1_ADMIT" == 0 ]]; then
+            printf 'image=%s\n' "$iid" >> "$GITHUB_OUTPUT"
+            echo 'PASS SOURCE_OCI_INSPECT' >&3
+            echo 'PASS SOURCE_OCI_AND_LINT' >&3
+            exit 0
+          fi
+          gate=PHASE1_OWNER_HANDOFF
+          [[ "$DUSK_PHASE1_ADMIT" == 1 && -z "${RUNNER_DEBUG:-}" &&
+             "$DUSK_PHASE1_PACKAGE" == "$source_sha" ]]
+          # The image is built by sudo podman in the already checked rootful overlay store.
+          # Never resolve the mutable tag again for export and never copy anything to a registry.
+          gate=DERIVED_OCI_SOURCE
+          audit=$(mktemp -d "$work/oci-audit.XXXXXXXX")
+          [[ -O "$audit" && "$(stat -c %a "$audit")" == 700 && "$(realpath -e "$audit")" == "$audit" ]]
+          cleanup_oci() {
+            [[ "$audit" == "$work"/oci-audit.???????? && "$(realpath -e "$audit")" == "$audit" ]] || return 1
+            sudo -n /usr/bin/rm -rf --one-file-system -- "$audit"
+          }
+          trap 'cleanup_oci' EXIT
+          git show "$GITHUB_SHA:tools/cloud-bootc-compose/derived_oci.py" > "$audit/check.py"
+          echo 'a2f14c09cc68c07adbc2e2ddafeb49e547e8bbb32a83f8b43085924e545fa2cc  check.py' | (cd "$audit" && sha256sum --check --status)
+          ref="containers-storage:@$iid"
+          sk=(sudo -n /usr/bin/skopeo --tmpdir "$audit")
+          expected=$(timeout -k 5s 30s "${pod[@]}" image inspect "$iid" |
+            jq -er --arg iid "$iid" 'select(length == 1) | .[0] | select(.Os == "linux" and .Architecture == "amd64" and
+            ((.Id // .ID) | sub("^sha256:";"")) == $iid) | .Digest | select(test("^sha256:[0-9a-f]{64}$"))' 3>&-)
+          (ulimit -f 4096; timeout -k 5s 30s "${sk[@]}" inspect --raw "$ref" > "$audit/raw" 3>&-)
+          gate=DERIVED_OCI_BINDING
+          required=$(timeout -k 2s 15s /usr/bin/python3 -I -B "$audit/check.py" "$audit/raw" "$iid" "$expected" 3>&-)
+          [[ "$required" =~ ^[0-9]{1,12}$ ]]
+          gate=DERIVED_OCI_SPACE
+          if ! space $(((required + 1048575) / 1048576)); then
+            echo 'BLOCKED DERIVED_OCI_SPACE' >&3
+            exit 1
+          fi
+          gate=DERIVED_OCI_EXPORT
+          : > "$audit/private.tar"
+          stamp=$(stat -c '%d:%i:%u:%a:%h' "$audit/private.tar")
+          [[ -O "$audit/private.tar" && "$stamp" =~ ^[0-9]+:[0-9]+:[0-9]+:600:1$ ]]
+          timeout -k 10s 420s "${sk[@]}" copy --preserve-digests --format oci "$ref" "oci-archive:$audit/private.tar" 3>&-
+          gate=DERIVED_OCI_OWNERSHIP
+          [[ -f "$audit/private.tar" && ! -L "$audit/private.tar" && -O "$audit/private.tar" &&
+             "$(stat -c '%d:%i:%u:%a:%h' "$audit/private.tar")" == "$stamp" ]]
+          gate=DERIVED_OCI_GRAPH
+          [[ "$(timeout -k 5s 180s /usr/bin/python3 -I -B "$audit/check.py" "$audit/raw" "$iid" "$expected" "$audit/private.tar" 3>&-)" == 'PASS PRIVATE_DERIVED_OCI_GRAPH' ]]
+          gate=DERIVED_OCI_CLEANUP
+          cleanup_oci
+          [[ ! -e "$audit" ]]
+          trap - EXIT
+          echo 'PASS PRIVATE_DERIVED_OCI_GRAPH' >&3
+          gate=SOURCE_OCI_OUTPUT
+          printf 'archived_image=%s\n' "$iid" >> "$GITHUB_OUTPUT"
+          printf 'image=%s\n' "$iid" >> "$GITHUB_OUTPUT"
+          echo 'PASS SOURCE_OCI_INSPECT' >&3
+          echo 'PASS SOURCE_OCI_AND_LINT' >&3
+      - name: Validate network-free disk plan and labels
+        id: plan
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_IMAGE: ${{ steps.payload.outputs.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          [[ "$DUSK_IMAGE" =~ ^[a-f0-9]{64}$ ]]
+          iid="$DUSK_IMAGE"
+          [[ -f "$work/validate.py" && ! -L "$work/validate.py" && -O "$work/validate.py" ]]
+          echo "b5ed0f072c9717ce119625d8aaec1daa475576906f4d143c186b19a3148d155b  $work/validate.py" | sha256sum --check --status
+          test -x /usr/bin/podman
+          pod=(sudo -n /usr/bin/podman)
+          store=/var/lib/containers/storage
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphRoot}}')" == "$store" ]]
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphDriverName}}')" == overlay ]]
+          space() {
+            local kib
+            kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
+            [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
+          }
+          tag=localhost/ai-linux-os:dev-5dc9b5ccfd15a041
+          inspect_id() {
+            "${pod[@]}" image inspect "$1" | jq -er \
+              '.[0] | select(.Architecture == "amd64" and .Os == "linux") |
+               (.Id // .ID) | sub("^sha256:";"") | select(test("^[a-f0-9]{64}$"))'
+          }
+          [[ $(inspect_id "$tag") == "$iid" ]]
+          gate=STORAGE_BEFORE_BUILDER
+          space 38912
+          gate=PINNED_BUILDER
+          builder=ghcr.io/osbuild/image-builder-cli@sha256:0558649b56b569b147e65cc5f834915c8a60c27136f92963dc96bc02a23ad89b
+          timeout -k 10s 220s "${pod[@]}" pull --platform linux/amd64 "$builder"
+          [[ $(inspect_id "$builder") == b7f3b0055eb12409dc37f99ea55762411a02aa5a166cf718a4352c3d0b05ec44 ]]
+          echo 'PASS PINNED_BUILDER' >&3
+          gate=STORAGE_BEFORE_MANIFEST
+          space 32768
+          gate=NETWORKLESS_MANIFEST
+          # Upstream requires nested Podman with a writable, throwaway graph root.
+          # No usernames, keys, password hashes or login overrides.
+          timeout -k 10s 180s "${pod[@]}" run --rm --privileged --pull=never \
+            --network=none --http-proxy=false --image-volume=ignore \
+            -v "$store:$store:rw" --entrypoint /usr/bin/image-builder "$builder" \
+            manifest qcow2 --bootc-ref "$tag" --bootc-default-fs ext4 \
+            > "$work/plan.json"
+          gate=SOURCE_RECHECK
+          [[ $(inspect_id "$tag") == "$iid" ]]
+          gate=PLAN_VALIDATION
+          timeout 10 python3 -I -B "$work/validate.py" "$work/plan.json" "sha256:$iid"
+          echo 'PASS PLAN_BEFORE_COMPOSE' >&3
+      - name: Compose the temporary QCOW2
+        id: compose_disk
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_IMAGE: ${{ steps.payload.outputs.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          [[ "$DUSK_IMAGE" =~ ^[a-f0-9]{64}$ ]]
+          iid="$DUSK_IMAGE"
+          test -x /usr/bin/podman
+          pod=(sudo -n /usr/bin/podman)
+          store=/var/lib/containers/storage
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphRoot}}')" == "$store" ]]
+          [[ "$("${pod[@]}" info --format '{{.Store.GraphDriverName}}')" == overlay ]]
+          space() {
+            local kib
+            kib=$(sudo -n df -Pk "$store" | awk 'END {print $4}')
+            [[ "$kib" =~ ^[0-9]+$ ]] && (( kib >= $1 * 1024 ))
+          }
+          tag=localhost/ai-linux-os:dev-5dc9b5ccfd15a041
+          inspect_id() {
+            "${pod[@]}" image inspect "$1" | jq -er \
+              '.[0] | select(.Architecture == "amd64" and .Os == "linux") |
+               (.Id // .ID) | sub("^sha256:";"") | select(test("^[a-f0-9]{64}$"))'
+          }
+          builder=ghcr.io/osbuild/image-builder-cli@sha256:0558649b56b569b147e65cc5f834915c8a60c27136f92963dc96bc02a23ad89b
+          [[ $(inspect_id "$builder") == b7f3b0055eb12409dc37f99ea55762411a02aa5a166cf718a4352c3d0b05ec44 ]]
+          [[ $(inspect_id "$tag") == "$iid" ]]
+          gate=STORAGE_BEFORE_BUILD
+          space 32768
+          mkdir -m 700 "$work/out" "$work/cache"
+          gate=BUILD
+          # Only attempt on this ephemeral GitHub-hosted VM. No target device.
+          # Upstream container test: osbuild/image-builder test/_test_build.py
+          if ! timeout -k 30s 1500s "${pod[@]}" run --rm --privileged --pull=never \
+            --network=none --http-proxy=false --image-volume=ignore \
+            -v "$store:$store:rw" -v "$work/out:/output:rw" \
+            -v "$work/cache:/var/cache/image-builder/store:rw" \
+            --entrypoint /usr/bin/image-builder "$builder" \
+            build qcow2 --bootc-ref "$tag" --bootc-default-fs ext4 \
+            --output-dir /output/dusk --output-name dusk --with-manifest --progress=verbose > "$work/build.log" 2>&1; then
+            # Only allowlisted diagnostic identifiers; no arbitrary log output.
+            python3 -I -B - "$work/build.log" >&3 <<'PY'
+          import re, sys
+          from pathlib import Path
+          log = Path(sys.argv[1]).read_bytes()[-524288:].lower()
+          for token in ('no space left', 'permission denied', 'operation not permitted',
+                        'not found', 'no such file', 'failed to mount', 'loop-control',
+                        'read-only file system', 'apparmor', 'policycoreutils', 'setfiles',
+                        'unsupported', 'invalid argument', 'unrecognized arguments',
+                        'error initializing source', 'error creating container',
+                        'qemu-img', 'bootupd', 'grub2-install', 'grub2-mkconfig', 'skopeo'):
+              if token.encode() in log:
+                  print('BUILD_HINT', token.upper().replace(' ', '_'))
+          stages = re.findall(rb'org\.osbuild\.([a-z0-9.-]+)', log)
+          known = {'container-deploy', 'selinux', 'truncate', 'sfdisk', 'mkfs.ext4',
+                   'mkfs.fat', 'mkdir', 'bootc.install-to-filesystem', 'qemu',
+                   'containers-storage', 'loopback'}
+          for stage in reversed(stages):
+              if stage.decode() in known:
+                  print('LAST_STAGE_MENTIONED', stage.decode())
+                  break
+          PY
+            echo 'BLOCKED BUILD' >&3
+            exit 1
+          fi
+          echo 'PASS IMAGE_BUILDER_COMPOSE' >&3
+          gate=POST_BUILD_SOURCE_ID
+          [[ $(inspect_id "$tag") == "$iid" ]]
+      - name: Verify export, manifest, standalone disk and SHA-256
+        id: integrity
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_IMAGE: ${{ steps.payload.outputs.image }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          [[ "$DUSK_IMAGE" =~ ^[a-f0-9]{64}$ ]]
+          iid="$DUSK_IMAGE"
+          [[ -f "$work/validate.py" && ! -L "$work/validate.py" && -O "$work/validate.py" ]]
+          echo "b5ed0f072c9717ce119625d8aaec1daa475576906f4d143c186b19a3148d155b  $work/validate.py" | sha256sum --check --status
+          gate=EXPORTED_FILE_SELECTION
+          # Review exactly one pair of regular, independent, non-linked outputs.
+          sudo -n python3 -I -B - "$work/out" "$(id -u)" >&3 <<'PY'
+          import os, sys
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          uid = int(sys.argv[2])
+          def need(ok, label):
+              if not ok:
+                  print("EXPORT_REJECT", label, flush=True)
+                  sys.exit(1)
+          need(out.resolve() == out and out.stat().st_uid == uid, "OUT_OWNER_OR_PATH")
+          folder = out / "dusk"
+          entries = set(out.iterdir())
+          need(len(entries) == 1, "ROOT_COUNT")
+          need(entries == {folder}, "ROOT_NAME")
+          need(folder.resolve() == folder and folder.is_dir(), "FOLDER_TYPE")
+          q, m, aux = (folder / name for name in
+                       ("dusk.qcow2", "dusk.osbuild-manifest.json", "dusk.progress"))
+          entries = set(folder.iterdir())
+          need(q in entries, "QCOW2_NAME")
+          need(m in entries, "MANIFEST_NAME")
+          need(entries in ({q, m}, {q, m, aux}), "UNEXPECTED_OUTPUT")
+          for file in entries:
+              need(file.resolve() == file and file.is_file() and file.stat().st_nlink == 1
+                   and file.stat().st_dev == out.stat().st_dev, "FILE_TYPE_OR_LINK")
+          if aux in entries:
+              need(aux.stat().st_size <= 1 << 20, "PROGRESS_SIZE")
+          need(q.stat().st_size > 1 << 30, "QCOW2_AT_MOST_1G")
+          need(q.stat().st_size < 1 << 36, "QCOW2_AT_LEAST_64G")
+          need(0 < m.stat().st_size <= 1 << 20, "MANIFEST_SIZE")
+          with q.open('rb') as f:
+              need(f.read(4) == b'QFI\xfb', "QCOW2_MAGIC")
+          for p in (q, m, folder):
+              os.chown(p, uid, -1, follow_symlinks=False)
+              p.chmod(0o500 if p == folder else 0o400)
+          print("PASS EXACT_DUSK_EXPORT_PAIR")
+          PY
+          disk="$work/out/dusk/dusk.qcow2"
+          manifest="$work/out/dusk/dusk.osbuild-manifest.json"
+          gate=COMPOSED_MANIFEST
+          timeout 10 python3 -I -B "$work/validate.py" "$manifest" "sha256:$iid"
+          echo 'PASS RECHECKED_ACTUAL_GPT_ESP_AND_LABEL_STAGES' >&3
+          gate=QCOW2_FILE
+          timeout 60s qemu-img info -f qcow2 --output=json "$disk" | jq -e '
+            .format == "qcow2" and (."virtual-size" >= 8589934592) and
+            (."virtual-size" <= 137438953472) and (.encrypted != true) and
+            (."dirty-flag" != true) and (has("backing-filename") | not) and
+            (has("full-backing-filename") | not) and ((.snapshots // []) | length == 0) and
+            (."format-specific".data | (.corrupt != true) and
+              (has("data-file") | not) and (has("encrypt") | not))'
+          timeout 180s qemu-img check -f qcow2 "$disk"
+          echo 'PASS STANDALONE_QCOW2_CHECK' >&3
+          gate=DISK_HASH
+          hash=$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)
+          [[ "$hash" =~ ^[a-f0-9]{64}$ ]]
+          echo "PASS DISK_SHA256 $hash" >&3
+          printf 'disk=%s\n' "$hash" >> "$GITHUB_OUTPUT"
+      - name: Open the registered KDE Workbench on the same private disk
+        id: phase1_launcher
+        if: >-
+          ${{ success() && env.DUSK_PHASE1_ADMIT == '1' && runner.debug == '' &&
+              steps.integrity.outcome == 'success' }}
+        env:
+          HOSTING: ${{ runner.environment }}
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_PAYLOAD: ${{ steps.source.outputs.phase1_package }}
+          DUSK_IMAGE: ${{ steps.payload.outputs.image }}
+          DUSK_ARCHIVED_IMAGE: ${{ steps.payload.outputs.archived_image }}
+          DUSK_DISK: ${{ steps.integrity.outputs.disk }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOSTED_LAUNCHER_BINDING
+          trap 'printf "BLOCKED %s\n" "$gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 &&
+             -z "${RUNNER_DEBUG:-}" && "$(id -u)" != 0 && "$DUSK_PHASE1_ADMIT" == 1 ]]
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ &&
+             "$DUSK_PAYLOAD" =~ ^[a-f0-9]{40}$ && "$DUSK_IMAGE" =~ ^[a-f0-9]{64}$ &&
+             "$DUSK_ARCHIVED_IMAGE" == "$DUSK_IMAGE" && "$DUSK_DISK" =~ ^[a-f0-9]{64}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 &&
+             "$(realpath -e "$work")" == "$work" ]]
+          [[ "$(git --no-replace-objects -C "$work/src" rev-parse --verify HEAD)" == "$DUSK_PAYLOAD" ]]
+          gate=HOSTED_LAUNCHER_SPACE
+          [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
+          gate=HOSTED_LAUNCHER_TOOLS
+          tools=$(mktemp -d "$work/launcher.XXXXXXXX")
+          for helper in run_private_launcher_gate.sh boot.py plasma.py launcher_profile.py \
+              launcher_observations.py launcher_session.py.in test_launcher_observations.py test_launcher_profile.py; do
+            git --no-replace-objects -C "$work/src" show "$GITHUB_SHA:tools/cloud-bootc-compose/$helper" > "$tools/$helper"
+          done
+          # The runner independently pins every other helper, verifies the
+          # original disk before and after and permits only typed output.
+          printf '%s  %s\n' 4deb36e3b393314d700d9833c3f640e14b2ed5639670f1d86ab87165187c1b37 \
+            "$tools/run_private_launcher_gate.sh" | sha256sum --check --status
+          # Replace this shell; a child failure keeps its exact exit status.
+          # No stdout/file capture, frame, private path, or guest log is exported.
+          exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$tools" /bin/bash "$tools/run_private_launcher_gate.sh" \
+            --test-only "$work" "$DUSK_DISK" >&3 3>&-
+      - name: Test cold UEFI boots, SELinux, Workbench and routine persistence
+        id: installed
+        # Preserve the existing predecessor requirement without making a
+        # separate private launcher failure suppress this independent result.
+        if: ${{ !cancelled() && steps.integrity.outcome == 'success' }}
+        env:
+          HOSTING: ${{ runner.environment }}
+          GIT_TERMINAL_PROMPT: '0'
+          DUSK_UART0_ONCE: >-
+            ${{ github.event_name == 'push' && github.ref == 'refs/heads/cloud-dusk-frame' &&
+            github.repository == 'ChaithanReddyB21/ai-linux-os' && github.repository_owner == 'ChaithanReddyB21' &&
+            github.actor == 'ChaithanReddyB21' && github.triggering_actor == 'ChaithanReddyB21' &&
+            github.event.before == '99bd923208b2c480d3b3f11b09ee4e1fc425c379' && github.event.after == github.sha &&
+            toJSON(github.event.created) == 'false' && toJSON(github.event.forced) == 'false' &&
+            toJSON(github.event.deleted) == 'false' && github.run_attempt == '1' && runner.debug == '' &&
+            contains(fromJSON('["","false"]'), vars.ACTIONS_RUNNER_DEBUG) &&
+            contains(fromJSON('["","false"]'), vars.ACTIONS_STEP_DEBUG) &&
+            contains(fromJSON('["","false"]'), secrets.ACTIONS_RUNNER_DEBUG) &&
+            contains(fromJSON('["","false"]'), secrets.ACTIONS_STEP_DEBUG) && '1' || '0' }}
+          DUSK_UART0_ARMED: ${{ steps.source.outputs.uart0_armed }}
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_DISK: ${{ steps.integrity.outputs.disk }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          disk="$work/out/dusk/dusk.qcow2"
+          [[ "$DUSK_DISK" =~ ^[a-f0-9]{64}$ ]]
+          [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          [[ -f "$work/boot.py" && ! -L "$work/boot.py" && -O "$work/boot.py" ]]
+          echo "11a42a5761f02805ac76f778d91642f7cbb0909f068ce9bbd8676fa87b88795a  $work/boot.py" | sha256sum --check --status
+          gate=ROUTINE_PRIVATE_HANDOFF
+          for helper in routine_pair.py routine_guest.py.in; do
+            [[ -f "$work/$helper" && ! -L "$work/$helper" && -O "$work/$helper" ]]
+          done
+          printf '%s\n' \
+            "0a5a1a91b53d9a87e132b48b80fa8deb0fe6630749bb556118368de6b6e025d1  $work/routine_pair.py" \
+            "e96cb1cf05c2d6e1f9a163ef26485231ea098349470f462d0595aa56bf371be1  $work/routine_guest.py.in" | sha256sum --check --status
+          gate=BOOT_FREE_SPACE
+          [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
+          gate=ROUTINE_SETUP
+          # An unprivileged guest process: no sudo, no added groups or device permission changes.
+          # The VM has no networking or host shares. If KVM is not usable, select TCG.
+          mkdir -m 700 "$work/boot-home"
+          receipt="$work/routine-public-proof"
+          rc=0
+          uart0=0
+          routine_flags=(--test-only)
+          console_private_handoff() {
+            local helper
+            for helper in dusk_boot_console.py dusk_boot_console_transport.py; do
+              [[ -f "$work/$helper" && ! -L "$work/$helper" && -O "$work/$helper" ]] || return 1
+            done
+            printf '%s\n' \
+              "526398094e32a84861f9653531b6166ca2a313a727fccb0527c304b03d3ddff9  $work/dusk_boot_console.py" \
+              "bbb2820366ffbb2c9db905227a3e9f7696eac9451839e2d8bf0dfdcee4ea15e8  $work/dusk_boot_console_transport.py" | sha256sum --check --status
+          }
+          if [[ "$DUSK_UART0_ONCE" == 1 && "$DUSK_UART0_ARMED" == 1 && -z "${RUNNER_DEBUG:-}" ]] && console_private_handoff; then
+            uart0=1
+            routine_flags+=(--diagnose-uart0)
+            echo 'DIAGNOSTIC UART0_ARMED' >&3
+          elif [[ "$DUSK_UART0_ONCE" == 1 ]]; then
+            echo 'DIAGNOSTIC UART0_NOT_ARMED' >&3
+          fi
+          timeout -k 30s 1800s env -i PATH=/usr/bin:/bin HOME="$work/boot-home" \
+            /usr/bin/python3 -I -B "$work/routine_pair.py" "${routine_flags[@]}" "$work" "$DUSK_DISK" > "$receipt" 3>&- || rc=$?
+          # The private receipt is never printed. Compare bytes against fixed LF lines.
+          gate=ROUTINE_MALFORMED
+          size=$(stat -c %s "$receipt")
+          # Accept one whole, canonical supplemental pair only for this opt-in.
+          # Compare bytes; reconstruct public text only from the fixed vocabulary.
+          if (( uart0 == 1 && rc == 1 && size > 0 && size <= 128 )); then
+            for stage in SETUP FIRST_BOOT FIRST_DEADLINE_RESUMED_SERIAL_EMPTY FIRST_DEADLINE_RESUMED_SERIAL_DATA; do
+              case "$stage" in
+                SETUP | FIRST_BOOT) observations=(UNAVAILABLE) ;;
+                *) observations=(KERNEL_CONSOLE INITRD_CONSOLE SWITCH_ROOT_REQUESTED PROBE_UNIT_FAILURE_REPORTED) ;;
+              esac
+              for observation in "${observations[@]}"; do
+                if printf 'BLOCKED ROUTINE_%s\nOBSERVED ROUTINE_UART0_%s\n' "$stage" "$observation" | cmp -s - "$receipt"; then
+                  printf 'BLOCKED ROUTINE_%s\nOBSERVED ROUTINE_UART0_%s\n' "$stage" "$observation" >&3
+                  exit 1
+                fi
+              done
+            done
+          fi
+          verdict='PASS PRIVATE_ROUTINE_TWO_COLD_BOOTS DUE_ONCE GUEST_POWEROFF BASE_UNCHANGED'
+          if (( rc == 0 && size == ${#verdict} + 1 )) && printf '%s\n' "$verdict" | cmp -s - "$receipt"; then
+            printf '%s\n' "$verdict" >&3
+          elif (( rc == 1 && size > 0 && size <= ${#verdict} + 1 )); then
+            for stage in HOST PREFLIGHT SETUP FIRST_BOOT FIRST_DEADLINE FIRST_RECEIPT \
+                BETWEEN_BOOTS SECOND_BOOT SECOND_DEADLINE SECOND_RECEIPT CLEANUP \
+                FIRST_DEADLINE_MONITOR_LIMIT FIRST_DEADLINE_MONITOR_UNKNOWN FIRST_DEADLINE_DISK_EVENT \
+                FIRST_DEADLINE_GUEST_EVENT FIRST_DEADLINE_MONITOR_ERROR FIRST_DEADLINE_HOST_DIAGNOSTIC \
+                FIRST_DEADLINE_NO_RESUME FIRST_DEADLINE_STOPPED FIRST_DEADLINE_RESUMED_SERIAL_EMPTY \
+                FIRST_DEADLINE_RESUMED_SERIAL_DATA FIRST_DEADLINE_EARLY_UNIT_EXEC \
+                FIRST_DEADLINE_EARLY_PYTHON_ENTRY; do
+              if printf 'BLOCKED ROUTINE_%s\n' "$stage" | cmp -s - "$receipt"; then
+                gate="ROUTINE_$stage"
+                break
+              fi
+            done
+            false
+          elif (( (rc == 124 || rc == 137) && size == 0 )); then
+            gate=ROUTINE_HOST_TIMEOUT
+            false
+          else
+            false
+          fi
+      - name: Verify graphite Plasma theme in a separate offline boot
+        id: graphical
+        # Preserve the existing predecessor requirement without making a
+        # separate private launcher failure suppress this independent result.
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' }}
+        env:
+          HOSTING: ${{ runner.environment }}
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_DISK: ${{ steps.integrity.outputs.disk }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=PLASMA_HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=PLASMA_PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          disk="$work/out/dusk/dusk.qcow2"
+          [[ "$DUSK_DISK" =~ ^[a-f0-9]{64}$ ]]
+          [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          for helper in boot.py plasma.py; do
+            [[ -f "$work/$helper" && ! -L "$work/$helper" && -O "$work/$helper" ]]
+          done
+          echo "11a42a5761f02805ac76f778d91642f7cbb0909f068ce9bbd8676fa87b88795a  $work/boot.py" | sha256sum --check --status
+          echo "fb71821d6a24cbfb9a9c83ac73b444310fd6ecc99decd932418970a3a5e0580d  $work/plasma.py" | sha256sum --check --status
+          gate=PLASMA_FREE_SPACE
+          [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
+          home=$(mktemp -d "$work/plasma-home.XXXXXXXX")
+          receipt=$(mktemp "$home/receipt.XXXXXXXX")
+          gate=PLASMA_DESKTOP_BOOT
+          # Omitting --frame prevents any screenshot from leaving the disposable verifier.
+          timeout -k 30s 1800s env -i PATH=/usr/bin:/bin HOME="$home" \
+            /usr/bin/python3 -I -B "$work/plasma.py" "$disk" > "$receipt" 3>&-
+          gate=PLASMA_RECEIPT
+          /usr/bin/python3 -I -B - "$receipt" 3>&- <<'PY'
+          import re, sys
+          with open(sys.argv[1], 'rb') as stream:
+              raw = stream.read(1025)
+          lines = raw.splitlines()
+          fixed = [
+              b"PASS GUEST_POWEROFF NO_QMP_STORAGE_FAULTS",
+              b"PASS OVERLAY_CHECK BASE_UNCHANGED",
+              b"PASS PLM_KIOSK_WAYLAND KWIN_SHELL ENFORCING SESSION_STABLE",
+              b"PASS PLASMASHELL_THEME_BREEZE_DARK",
+              b"PASS PLASMASHELL_DOCK_LAUNCHER_IDENTITY",
+          ]
+          match = re.fullmatch(rb"PASS QMP_FRAME ([0-9]{3,4})x([0-9]{3,4}) SHA256 [0-9a-f]{64}", lines[-1]) if len(lines) == 6 else None
+          if len(raw) > 1024 or lines[:-1] != fixed or not match:
+              sys.exit(1)
+          w, h = map(int, match.groups())
+          sys.exit(0 if 800 <= w <= 4096 and 540 <= h <= 2560 else 1)
+          PY
+          gate=PLASMA_BASE_RECHECK
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          echo 'PASS GRAPHITE_PLASMA_ACTIVE WAYLAND_STABLE BASE_UNCHANGED' >&3
+          echo 'PASS DUSK_DOCK_LAUNCHER_IDENTITY' >&3
+      - name: Verify opted-in user timer with Workbench closed in separate offline boot
+        id: timer_vm
+        # Preserve the existing predecessor requirement without making a
+        # separate private launcher failure suppress this independent result.
+        if: ${{ !cancelled() && steps.graphical.outcome == 'success' }}
+        env:
+          HOSTING: ${{ runner.environment }}
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_DISK: ${{ steps.integrity.outputs.disk }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=TIMER_HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=TIMER_PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          disk="$work/out/dusk/dusk.qcow2"
+          [[ "$DUSK_DISK" =~ ^[a-f0-9]{64}$ ]]
+          [[ ! -L "$disk" && -f "$disk" && -O "$disk" && "$(realpath -e "$disk")" == "$disk" ]]
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
+          [[ -f "$work/boot.py" && ! -L "$work/boot.py" && -O "$work/boot.py" ]]
+          echo "11a42a5761f02805ac76f778d91642f7cbb0909f068ce9bbd8676fa87b88795a  $work/boot.py" | sha256sum --check --status
+          [[ -f "$work/plasma.py" && ! -L "$work/plasma.py" && -O "$work/plasma.py" ]]
+          echo "fb71821d6a24cbfb9a9c83ac73b444310fd6ecc99decd932418970a3a5e0580d  $work/plasma.py" | sha256sum --check --status
+          [[ -f "$work/timer_overlay.py" && ! -L "$work/timer_overlay.py" && -O "$work/timer_overlay.py" ]]
+          echo "9db27613ed3900ebf6072885d5aa0caa5d4732170ddef0f9fc9cb0de5921c69a  $work/timer_overlay.py" | sha256sum --check --status
+          [[ -f "$work/timer_login_ready.py.in" && ! -L "$work/timer_login_ready.py.in" && -O "$work/timer_login_ready.py.in" ]]
+          echo "eaaa0fe1b31d9fca40888d461e58b5238b606685e04383040b224b6e3bae1fab  $work/timer_login_ready.py.in" | sha256sum --check --status
+          [[ -f "$work/guest_timer_probe.py" && ! -L "$work/guest_timer_probe.py" && -O "$work/guest_timer_probe.py" ]]
+          echo "aad103192d7d0c9059bf080d28d080686b09065cb4a54e85a174131812a9c937  $work/guest_timer_probe.py" | sha256sum --check --status
+          [[ -f "$work/test_timer_overlay.py" && ! -L "$work/test_timer_overlay.py" && -O "$work/test_timer_overlay.py" ]]
+          echo "05f3c1b1146ce0cdb114a81e4d4000f9e26f4a5865dba8fad9b97132d17ca344  $work/test_timer_overlay.py" | sha256sum --check --status
+          home=$(mktemp -d "$work/timer-home.XXXXXXXX")
+          receipt=$(mktemp "$home/receipt.XXXXXXXX")
+          gate=DUSK_TIMER_VM
+          if timeout -k 30s 1800s env -i PATH=/usr/bin:/bin HOME="$home" \
+            /usr/bin/python3 -I -B "$work/timer_overlay.py" --test-only "$work" "$DUSK_DISK" > "$receipt" 3>&-; then
+            rc=0
+          else
+            rc=$?
+          fi
+          gate=TIMER_RECEIPT
+          # Match only complete fixed words. Do not render guest output or stderr.
+          verdict=$(/usr/bin/python3 -I -B - "$receipt" "$rc" 3>&- <<'PY_GATE'
+          import sys
+          with open(sys.argv[1], 'rb') as stream:
+              got = stream.read(129)
+          rc = int(sys.argv[2])
+          passed = b'PASS PRIVATE_TIMER_TWO_EPOCHS DUE_ONCE OPTED_OUT GUEST_POWEROFF BASE_UNCHANGED'
+          codes = (b'HOST', b'BOOT_SETUP', b'WATCHER', b'USER_MANAGER', b'ADMISSION', b'SEED',
+                   b'FIRST_EPOCH', b'SECOND_EPOCH', b'CLEANUP', b'QMP', b'DISK', b'MALFORMED',
+                   b'SERIAL_SETUP', b'SERIAL_WATCHER', b'SERIAL_PROBE', b'SERIAL_LIMIT', b'SERIAL_READ',
+                   b'ADMISSION_UNIT_SHAPE', b'ADMISSION_UNIT_LINK', b'ADMISSION_PROPERTY_SHAPE',
+                   b'ADMISSION_UNIT_LINK_TARGET', b'ADMISSION_UNIT_LINK_TRIGGERED_BY',
+                   b'ADMISSION_UNIT_LINK_TYPE', b'ADMISSION_UNIT_LINK_RESTART',
+                   b'ADMISSION_TYPED_SHAPE', b'ADMISSION_DEFAULT_OFF', b'ADMISSION_WORKBENCH_OPEN',
+                   b'ADMISSION_QUERY_FAILED', b'ADMISSION_QUERY_TIMEOUT',
+                   b'FIRST_EPOCH_CONSENT_IO', b'FIRST_EPOCH_CLOCK',
+                   b'FIRST_EPOCH_ENABLE_QUERY_FAILED', b'FIRST_EPOCH_ENABLE_QUERY_TIMEOUT',
+                   b'FIRST_EPOCH_ENABLE_COMMAND_TIMEOUT',
+                   b'FIRST_EPOCH_ENABLE_RELOAD_TIMEOUT',
+                   b'FIRST_EPOCH_ENABLE_START_TIMEOUT',
+                   b'FIRST_EPOCH_ENABLE_TIMER_READBACK_TIMEOUT',
+                   b'FIRST_EPOCH_ENABLE_SERVICE_READBACK_TIMEOUT',
+                   b'FIRST_EPOCH_ENABLE_IO', b'FIRST_EPOCH_LINK_STATE',
+                   b'FIRST_EPOCH_LINK_TARGET', b'FIRST_EPOCH_LINK_TRIGGERED_BY',
+                   b'FIRST_EPOCH_LINK_TYPE', b'FIRST_EPOCH_LINK_RESTART',
+                   b'FIRST_EPOCH_LINK_SHAPE', b'FIRST_EPOCH_WAIT_QUERY_FAILED',
+                   b'FIRST_EPOCH_WAIT_QUERY_TIMEOUT', b'FIRST_EPOCH_WAIT_SHAPE',
+                   b'FIRST_EPOCH_WAIT_IO', b'FIRST_EPOCH_EDGE_MISSING',
+                   b'FIRST_EPOCH_SERVICE_EXIT_MISSING', b'FIRST_EPOCH_SERVICE_FAILED',
+                   b'FIRST_EPOCH_SERVICE_CONDITION',
+                   b'FIRST_EPOCH_SERVICE_TIMEOUT',
+                   b'FIRST_EPOCH_SERVICE_ABNORMAL_EXIT',
+                   b'FIRST_EPOCH_SERVICE_EXIT_NONZERO',
+                   b'FIRST_EPOCH_SERVICE_RECEIPT_OTHER',
+                   b'FIRST_EPOCH_WORKBENCH_OPEN', b'FIRST_EPOCH_SQLITE_INTEGRITY',
+                   b'FIRST_EPOCH_SQLITE_ROWS', b'FIRST_EPOCH_AUDIT_ERROR',
+                   b'SECOND_EPOCH_EDGE_MISSING', b'SECOND_EPOCH_SERVICE_EXIT_MISSING',
+                   b'SECOND_EPOCH_WAIT_QUERY_TIMEOUT', b'SECOND_EPOCH_WAIT_QUERY_FAILED',
+                   b'SECOND_EPOCH_WAIT_SHAPE', b'SECOND_EPOCH_WAIT_IO',
+                   b'SECOND_EPOCH_INTERVAL', b'SECOND_EPOCH_CLOCK',
+                   b'SECOND_EPOCH_WORKBENCH_OPEN', b'SECOND_EPOCH_SERVICE_CONDITION',
+                   b'SECOND_EPOCH_SERVICE_TIMEOUT', b'SECOND_EPOCH_SERVICE_ABNORMAL_EXIT',
+                   b'SECOND_EPOCH_SERVICE_EXIT_NONZERO', b'SECOND_EPOCH_SERVICE_RECEIPT_OTHER',
+                   b'SECOND_EPOCH_SQLITE_INTEGRITY', b'SECOND_EPOCH_SQLITE_ROWS',
+                   b'SECOND_EPOCH_AUDIT_ERROR',
+                   b'CLEANUP_REVOKE', b'CLEANUP_DISABLE', b'CLEANUP_STOP',
+                   b'CLEANUP_TIMER_STATE', b'CLEANUP_SERVICE_STATE', b'CLEANUP_STAMP_SHAPE',
+                   b'CLEANUP_STAMP_COMMAND', b'CLEANUP_STAMP_REMAINS', b'CLEANUP_EXTRA_STATE',
+                   b'CLEANUP_DATABASE', b'CLEANUP_NOT_EMPTY', b'CLEANUP_PROPERTY_SHAPE',
+                   b'CLEANUP_QUERY_FAILED', b'CLEANUP_QUERY_TIMEOUT', b'CLEANUP_IO',
+                   b'CLEANUP_TIMER_STOP_TIMEOUT', b'CLEANUP_SERVICE_STOP_TIMEOUT',
+                   b'CLEANUP_DISABLE_TIMEOUT', b'CLEANUP_RELOAD_TIMEOUT',
+                   b'CLEANUP_TIMER_READBACK_TIMEOUT', b'CLEANUP_SERVICE_READBACK_TIMEOUT',
+                   b'CLEANUP_STAMP_CLEAN_TIMEOUT',
+                   b'CLEANUP_IDENTITY')
+          if rc == 0 and got == passed + b'\n':
+              print(passed.decode('ascii'))
+          elif rc != 0:
+              for code in codes:
+                  label = b'BLOCKED TIMER_' + code
+                  if got == label + b'\n':
+                      print(label.decode('ascii'))
+                      break
+              else:
+                  print('BLOCKED TIMER_HOST' if rc in (124, 137) and not got
+                        else 'BLOCKED TIMER_RECEIPT')
+          else:
+              print('BLOCKED TIMER_RECEIPT')
+          PY_GATE
+          )
+          gate=TIMER_DISK
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          printf '%s\n' "$verdict" >&3
+          if (( rc != 0 )) || [[ "$verdict" != 'PASS PRIVATE_TIMER_TWO_EPOCHS DUE_ONCE OPTED_OUT GUEST_POWEROFF BASE_UNCHANGED' ]]; then
+            exit 1
+          fi
+      - name: Verify Dusk Glass once on the approved owner fast-forward
+        id: glass_vm
+        if: >-
+          ${{ !cancelled() && steps.graphical.outcome == 'success' &&
+              (steps.timer_vm.outcome == 'success' || steps.timer_vm.outcome == 'failure') &&
+              github.event_name == 'push' && github.ref == 'refs/heads/cloud-dusk-frame' &&
+              github.actor == 'ChaithanReddyB21' && github.triggering_actor == 'ChaithanReddyB21' &&
+              github.event.before == 'a1da5e867a96f6403e8e37c3532cffaf7a661ddd' &&
+              github.event.after == github.sha && github.event.head_commit.id == github.sha &&
+              toJSON(github.event.created) == 'false' && toJSON(github.event.forced) == 'false' &&
+              toJSON(github.event.deleted) == 'false' && github.run_attempt == '1' && runner.debug == '' }}
+        env:
+          HOSTING: ${{ runner.environment }}
+          DUSK_STAGE: ${{ steps.source.outputs.stage }}
+          DUSK_DISK: ${{ steps.integrity.outputs.disk }}
+          DUSK_GLASS_QUIET: >-
+            ${{ contains(fromJSON('["","false"]'), vars.ACTIONS_RUNNER_DEBUG) &&
+                contains(fromJSON('["","false"]'), vars.ACTIONS_STEP_DEBUG) &&
+                contains(fromJSON('["","false"]'), secrets.ACTIONS_RUNNER_DEBUG) &&
+                contains(fromJSON('["","false"]'), secrets.ACTIONS_STEP_DEBUG) && 'yes' || 'no' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          gate=GLASS_HOST
+          trap 'echo "BLOCKED $gate" >&3' ERR
+          [[ "$HOSTING" == github-hosted && "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 ]]
+          [[ "$DUSK_GLASS_QUIET" == yes && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(id -u)" != 0 && "$(uname -m)" == x86_64 ]]
+          gate=GLASS_PRIVATE_HANDOFF
+          [[ "$DUSK_STAGE" =~ ^dusk\.[A-Za-z0-9]{8}$ ]]
+          work="$RUNNER_TEMP/$DUSK_STAGE"
+          [[ -d "$work" && ! -L "$work" && -O "$work" && "$(stat -c %a "$work")" == 700 ]]
+          [[ "$(realpath -e "$work")" == "$work" ]]
+          [[ $(df -Pk /tmp | awk 'END {print $4}') -ge 8388608 ]]
+          disk="$work/out/dusk/dusk.qcow2"
+          [[ "$DUSK_DISK" =~ ^[a-f0-9]{64}$ && ! -L "$disk" && -f "$disk" && -O "$disk" ]]
+          [[ "$(realpath -e "$disk")" == "$disk" && "$(stat -c %h "$disk")" == 1 ]]
+          disk_mode=$(stat -c %a "$disk")
+          [[ "$disk_mode" =~ ^[0-7]{3,4}$ ]]
+          (( (8#$disk_mode & 022) == 0 ))
+          # A failed timer is separate evidence. Never open its writable overlay
+          # or proceed unless this is still the exact original disk.
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          gate=GLASS_SOURCE_TRANSITION
+          # The main source step fetches both commits at depth 1. Read their
+          # raw single-parent headers (not rev-parse ^) to bind the two-commit
+          # fast-forward to the exact reviewed package and prior branch tip.
+          glass_before=a1da5e867a96f6403e8e37c3532cffaf7a661ddd
+          glass_package=6d02a66ce5494aba0a7d7b32eba78b28692a809d
+          parent_header() {
+            git --no-replace-objects -C "$work/src" cat-file commit "$1" |
+              awk 'BEGIN { header=1 } header && /^$/ { header=0 } header && /^parent / { print substr($0,8) }'
+          }
+          [[ "$(git --no-replace-objects -C "$work/src" rev-parse --verify HEAD)" == "$glass_package" ]]
+          [[ "$(parent_header "$GITHUB_SHA")" == "$glass_package" ]]
+          [[ "$(parent_header "$glass_package")" == "$glass_before" ]]
+          gate=GLASS_TOOL_SOURCE
+          tools=$(mktemp -d "$work/glass.XXXXXXXX")
+          for helper in boot.py plasma.py glass_profile.py test_glass_profile.py; do
+            git -C "$work/src" show "$GITHUB_SHA:tools/cloud-bootc-compose/$helper" > "$tools/$helper"
+          done
+          printf '%s\n' \
+            "11a42a5761f02805ac76f778d91642f7cbb0909f068ce9bbd8676fa87b88795a  $tools/boot.py" \
+            "fb71821d6a24cbfb9a9c83ac73b444310fd6ecc99decd932418970a3a5e0580d  $tools/plasma.py" \
+            "5794c19cb8acfabb13249d54879e2ac1c6bf1c999467bdb91a143e57cc5b7258  $tools/glass_profile.py" \
+            "095fd386a9512bde2a1cae80f7d0619468fb6ae9bfa281c90e8963bfb06d2dc7  $tools/test_glass_profile.py" | sha256sum --check --status
+          gate=GLASS_PREFLIGHT
+          [[ "$(timeout 30s env -i PATH=/usr/bin:/bin HOME="$tools" \
+            /usr/bin/python3 -I -B "$tools/glass_profile.py" --preflight 3>&-)" == 'PASS STATIC_GLASS_PROFILE NO_VM' ]]
+          timeout 30s env -i PATH=/usr/bin:/bin HOME="$tools" /usr/bin/python3 -I -B -c \
+            'import runpy,sys; p=sys.argv[1]; sys.path.insert(0,p); sys.argv=["test_glass_profile.py"]; runpy.run_path(p+"/test_glass_profile.py",run_name="__main__")' "$tools" 3>&-
+          receipt=$(mktemp "$tools/receipt.XXXXXXXX")
+          gate=GLASS_DESKTOP_BOOT
+          # No --frame option or artifact handoff. Only the typed verdict can leave.
+          rc=0
+          timeout -k 30s 1800s env -i PATH=/usr/bin:/bin HOME="$tools" \
+            /usr/bin/python3 -I -B "$tools/glass_profile.py" --test-only "$work" > "$receipt" 3>&- || rc=$?
+          gate=GLASS_BASE_RECHECK
+          [[ "$(timeout 180 sha256sum "$disk" | cut -d' ' -f1)" == "$DUSK_DISK" ]]
+          gate=GLASS_RECEIPT
+          pass='PASS PRIVATE_GLASS_ACTIVE ASSETS_PINNED WAYLAND_STABLE BASE_UNCHANGED'
+          if (( rc == 0 )) && printf '%s\n' "$pass" | cmp -s - "$receipt"; then
+            printf '%s\n' "$pass" >&3
+          elif (( rc == 124 || rc == 137 )); then
+            echo 'BLOCKED GLASS_DEADLINE' >&3
+            exit 1
+          elif (( rc != 0 )); then
+            for detail in SETUP THEME DESKTOP FRAME DEADLINE HOST; do
+              if printf 'BLOCKED GLASS_%s\n' "$detail" | cmp -s - "$receipt"; then
+                printf 'BLOCKED GLASS_%s\n' "$detail" >&3
+                exit 1
+              fi
+            done
+            echo 'BLOCKED GLASS_RECEIPT' >&3
+            exit 1
+          else
+            echo 'BLOCKED GLASS_RECEIPT' >&3
+            exit 1
+          fi

@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS usage_calls (
 _TOTALS = """
 SELECT SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
        SUM(spent_micros) AS spent_micros,
-       COUNT(reported_micros) AS reported_calls,
+       COUNT(reported_micros) FILTER (WHERE state = 'settled') AS reported_calls,
+       SUM(reported_micros) FILTER (WHERE state = 'settled') AS reported_subtotal_micros,
        SUM(input_bound + output_bound)
            FILTER (WHERE state IN ('reserved', 'unknown')) AS held_tokens,
        SUM(reserved_micros)
@@ -128,12 +129,12 @@ class UsageLedger:
                 db.execute("COMMIT")
             # Closing on an exception rolls back any uncommitted transaction.
 
-    def _summary(self, db: sqlite3.Connection | None) -> dict[str, int | bool]:
+    def _summary(self, db: sqlite3.Connection | None) -> dict[str, int | bool | str | None]:
         if db is None:
             values = dict.fromkeys((
                 "input_tokens", "output_tokens", "spent_micros", "held_tokens",
                 "held_micros", "reserved_calls", "unknown_calls", "settled_calls",
-                "cancelled_calls", "reported_calls",
+                "cancelled_calls", "reported_calls", "reported_subtotal_micros",
             ), 0)
         else:
             row = db.execute(_TOTALS).fetchone()
@@ -144,7 +145,20 @@ class UsageLedger:
         calls = self.request_limit - sum(values[k] for k in (
             "reserved_calls", "unknown_calls", "settled_calls"
         ))
+        # Only reconciled calls contribute. A reported all-in charge replaces
+        # (never augments) the local estimate for the same call. Missing
+        # evidence is distinct from a confirmed zero-cost settlement.
+        reported = values["reported_calls"]
+        estimated = values["settled_calls"] - reported
+        reported_subtotal = values.pop("reported_subtotal_micros")
+        basis = ("mixed" if reported and estimated else "reported" if reported
+                 else "estimated" if estimated else "unknown")
         return {
+            "settled_cost_basis": basis,
+            "reported_subtotal_micros": reported_subtotal if reported else None,
+            "estimated_subtotal_micros": (
+                values["spent_micros"] - reported_subtotal if estimated else None
+            ),
             "request_limit": self.request_limit, "remaining_requests": max(0, calls),
             "overage_requests": max(0, -calls),
             **values, "api_enabled": self.api_enabled, "token_limit": self.token_limit,
@@ -153,8 +167,12 @@ class UsageLedger:
             "overage_tokens": max(0, -tokens), "overage_micros": max(0, -money),
         }
 
-    def summary(self) -> dict[str, int | bool]:
-        """Read a consistent snapshot without creating a database on first launch."""
+    def summary(self) -> dict[str, int | bool | str | None]:
+        """One local snapshot; no file creation on first launch.
+
+        The cost basis describes settled ledger calls only, not the account's
+        invoice. An unresolved dispatch remains in held_micros/unknown_calls.
+        """
         if not Path(self.db_path).exists():
             return self._summary(None)
         with self._db() as db:
