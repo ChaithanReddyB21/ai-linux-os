@@ -19,7 +19,7 @@ NONCE = "e" * 32
 
 def fixture_module():
     mod = ModuleType("guest_fixture")
-    original = (HERE / "launcher_observations.py").read_text() + "\n" + (HERE / "launcher_session.py.in").read_text()
+    original = (HERE / "launcher_observations.py").read_text() + "\n" + profile.BRIDGE_READER + "\n" + (HERE / "launcher_session.py.in").read_text()
     exec(compile(original.replace("DUSK_LAUNCH_NONCE", NONCE), "private-guest", "exec"), mod.__dict__)
     return mod
 
@@ -104,6 +104,39 @@ class Tests(unittest.TestCase):
             alias.symlink_to(f)
             with self.assertRaises(g.Gate): g.consume(alias, os.getuid())
 
+    def test_both_bridge_readers_wait_only_for_the_authentic_publisher(self):
+        import time
+        g = fixture_module()
+        readback = {}
+        exec(profile.BRIDGE_READER, readback)
+        self.assertIn(profile.BRIDGE_READER, unpack_unit(profile.profile().make_unit(NONCE, False)))
+        ready = "REGISTERED_LAUNCH_ACTIVE_DOCUMENT_AI_OFF"
+        for typ in ("go", "receipt"):
+            wanted = NONCE if typ == "go" else ready
+            read = ((lambda p: g.consume(p, os.getuid())) if typ == "go" else
+                    (lambda p: readback["bridge_bytes"](p, os.getuid(), 64)))
+            for mode in ("published", "persistent", "foreign_link", "replaced"):
+                with self.subTest(typ=typ, mode=mode), tempfile.TemporaryDirectory() as t:
+                    p = Path(t) / (typ + "-" + NONCE)
+                    pending = p.with_suffix(".pending") if mode != "foreign_link" else p.with_suffix(".foreign")
+                    pending.write_text(wanted)
+                    pending.chmod(0o600)
+                    os.link(pending, p)
+                    def advance(_):
+                        if mode in ("published", "replaced"):
+                            if mode == "replaced":
+                                p.unlink()
+                                p.write_text(wanted)
+                                p.chmod(0o600)
+                            pending.unlink()
+                    with patch.object(time, "sleep", side_effect=advance), patch.object(
+                            time, "monotonic", side_effect=(10., 10.1, 12.)):
+                        if mode == "published":
+                            self.assertEqual(read(p), True if typ == "go" else wanted.encode("ascii"))
+                        else:
+                            with self.assertRaises((ValueError, g.Gate)):
+                                read(p)
+
     def test_visible_document_belongs_to_active_browser_window_not_history_only(self):
         g = fixture_module()
         class Node:
@@ -132,6 +165,111 @@ class Tests(unittest.TestCase):
                                 (frame, "states", {"active","visible"}), (frame, "role", "tooltip")]:
             with patch.object(obj, attr, fake):
                 self.assertFalse(g.active_document(at, 722))
+
+    def test_phase_vocabulary_is_fixed_across_receipt_and_runner(self):
+        # Match the independent host and guest allowlists before printing reason bytes.
+        import ast, re
+        g = fixture_module()
+        self.assertEqual(profile.GATES, g.GATES + g.PHASES)
+        observer = unpack_unit(profile.profile().make_unit(NONCE, False))
+        tree = ast.parse(observer)
+        self.assertIn(profile.GATES, [tuple(n.value for n in v.elts)
+                      for v in ast.walk(tree) if isinstance(v, ast.Tuple)
+                      and all(isinstance(n, ast.Constant) and isinstance(n.value, str) for n in v.elts)])
+        sh = (HERE / "run_private_launcher_gate.sh").read_text().replace(chr(92) + chr(10), " ")
+        reasons = re.search(r"for reason in ([A-Z_ \n]+); do", sh).group(1).split()
+        self.assertEqual(reasons, [*profile.GATES, "HOST", "HOST_OR_DESKTOP"])
+
+    def test_exception_phase_through_real_staged_guest_main(self):
+        # Execute the actual nested autostart guest program as a module.
+        # Only guest-specific dependencies + fixed guest paths use test fixtures.
+        import ast, zlib
+        from contextlib import ExitStack, redirect_stderr
+        from types import SimpleNamespace as NS
+        setup = unpack_unit(profile.profile().make_unit(NONCE, True))
+        matches = [n.value for n in ast.walk(ast.parse(setup)) if isinstance(n, ast.Constant)
+                   and isinstance(n.value, str) and len(n.value) > 3000 and n.value.isascii()]
+        scripts = []
+        for candidate in matches:
+            try:
+                script = zlib.decompress(base64.b85decode(candidate)).decode()
+            except (ValueError, zlib.error, UnicodeError):
+                continue
+            if "def guest_main():" in script: scripts.append(script)
+        self.assertEqual(len(scripts), 1)
+        g = ModuleType("dusk_phase_test_guest")
+        exec(compile(scripts[0], "embedded-kde-observer", "exec"), g.__dict__)
+        secret = "private/path/client-name"
+        for mode, expected, count in (
+                ("home", "OBS_HOME", 0), ("isolation", "OBS_ISOLATION", 0),
+                ("session", "OBS_SESSION", 0), ("fresh", "OBS_FRESH", 0),
+                ("dispatch", "OBS_DISPATCH", 1), ("recheck", "OBS_RECHECK", 1),
+                ("procs", "OBS_PROCS", 1), ("entry", "ENTRY", 0),
+                ("positive", g.READY, 1), ("unknown", "GUEST", 0)):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+                root = Path(temp)
+                bridge = root / "run/dusk-launch-bridge"
+                bridge.mkdir(parents=True)
+                user = NS(pw_name=g.ACCOUNT, pw_uid=1001, pw_dir="/var/home/duskkiosk")
+                paths = {"/var/home":root / "var/home", "/var/home/duskkiosk":root / "var/home/duskkiosk",
+                         "/sys/fs/selinux/enforce":root / "enforce", "/sys/class/net":root / "net",
+                         "/run/ostree-booted":root / "ostree", "/run/dusk-launch-bridge":bridge}
+                paths["/var/home/duskkiosk"].mkdir(parents=True)
+                paths["/sys/fs/selinux/enforce"].write_text("1")
+                (paths["/sys/class/net"] / "lo").mkdir(parents=True)
+                paths["/run/ostree-booted"].touch()
+                # Invalid home stays invalid; its error occurs before dispatch.
+                if mode == "home": user.pw_dir = str(root / "missing")
+                def local_path(arg):
+                    return paths.get(str(arg), Path(arg))
+                def swap(obj, attr, **kw):
+                    return stack.enter_context(patch.object(obj, attr, **kw))
+                real_stat = Path.stat
+                def stat(self, *a, **kw):
+                    if self == paths["/var/home/duskkiosk"]:
+                        # Keep real mode and all other fields for Path.is_dir.
+                        value = list(real_stat(self, *a, **kw))
+                        value[4] = 1001
+                        return os.stat_result(value)
+                    return real_stat(self, *a, **kw)
+                swap(g, "Path", side_effect=local_path)
+                stack.enter_context(patch.object(Path, "stat", stat))
+                swap(g.os, "getuid", return_value=1001)
+                swap(g.os, "geteuid", return_value=1001)
+                swap(g.pwd, "getpwuid", return_value=user)
+                swap(g, "consume", return_value=True)
+                if mode != "isolation":
+                    ids = [("s", ()), RuntimeError(secret)] if mode=="recheck" else None
+                    swap(g, "session", **({"side_effect":ids} if ids else
+                        {"side_effect":subprocess.CalledProcessError(1, secret)} if mode=="session"
+                        else {"return_value":("s", ())}))
+                else:
+                    fake = root / "caps"
+                    fake.write_text("CapEff: 00000001")
+                    paths["/proc/self/status"] = fake
+                swap(g, "registered_entry", return_value=mode!="entry")
+                if mode == "fresh": swap(g, "check_fresh", side_effect=PermissionError(secret))
+                elif mode == "unknown": swap(g, "check_fresh", side_effect=g.ObservationFault(secret))
+                else: swap(g, "check_fresh", return_value=None)
+                run = swap(g.subprocess, "run", **({"side_effect":subprocess.TimeoutExpired(secret, 1)}
+                           if mode=="dispatch" else {"return_value":NS(returncode=0)}))
+                swap(g.time, "sleep", return_value=None)
+                polls = None
+                if mode == "procs": polls = swap(g, "own_procs", side_effect=PermissionError(secret))
+                else: swap(g, "sample", return_value=("same",))
+                stack.enter_context(patch.dict(sys.modules, {"gi":NS(require_version=lambda *_: None),
+                    "gi.repository":NS(Atspi=NS(set_timeout=lambda *_:None))}))
+                out, err = io.StringIO(), io.StringIO()
+                old_mask = os.umask(0o077)
+                try:
+                    with redirect_stdout(out), redirect_stderr(err):
+                        g.guest_main()
+                finally:
+                    os.umask(old_mask)
+                self.assertEqual((bridge / ("receipt-" + NONCE)).read_bytes(), expected.encode())
+                self.assertFalse((bridge / ("receipt-" + NONCE)).with_suffix(".pending").exists())
+                self.assertEqual((out.getvalue(), err.getvalue(), run.call_count), ("", "", count))
+                if polls: self.assertEqual(polls.call_count, 1)
 
     def test_pristine_state_must_have_no_agents_or_data(self):
         g = fixture_module()

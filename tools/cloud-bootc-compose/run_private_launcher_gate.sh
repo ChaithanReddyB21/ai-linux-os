@@ -10,13 +10,13 @@ here="$(realpath -e "$(dirname "${BASH_SOURCE[0]}")")"
 cd "$here"
 gate=TOOLS
 sha256sum --check --status <<'PINS'
-1d60f280b833d70b8355e843d0da7364e4066a7003017ee58a90d0565bfe8c72  boot.py
-9895e5168ea8b25783c1c521d93da69accc7702bf5622c2c5a4b607d761afe34  plasma.py
-80d9f9befc04f235bcbc50659268cafe49401f40ab7f2105c8cb823020e51426  launcher_profile.py
+11a42a5761f02805ac76f778d91642f7cbb0909f068ce9bbd8676fa87b88795a  boot.py
+fb71821d6a24cbfb9a9c83ac73b444310fd6ecc99decd932418970a3a5e0580d  plasma.py
+b995a4e6cba8dc3f6ff7e7c4085542fe24b20b0fb4e4f36cc90db7317999b5db  launcher_profile.py
 911cdadbac221219f5f2055652373d3aad8bfbabdacf449eca6f9cc3cb1214b4  launcher_observations.py
-cf82204242939cfbe146459a34ae24dbc78e2c56e2734580b0e8dc16514dcdc9  launcher_session.py.in
+405ade53d394390c71ec1449553bc662b94962f3fd4fd987579edbf293f53e5c  launcher_session.py.in
 97e329f24eef34975bb2fad8a5d1a2d1061eead7c1dbd30a02512bc5bc538c18  test_launcher_observations.py
-eea157055feeb0dcfdec8002b6c59b017fdb029b18c7f58aa368c51f06f811db  test_launcher_profile.py
+cd8e981dd878a787ed97aa253f6415dec8cb5498ccaa4eedbbdfc21df3f47a35  test_launcher_profile.py
 PINS
 for name in boot.py plasma.py launcher_profile.py launcher_observations.py launcher_session.py.in test_launcher_observations.py test_launcher_profile.py; do
   [[ -f "$name" && ! -L "$name" && -O "$name" && $(stat -c %h "$name") == 1 ]]
@@ -60,7 +60,9 @@ if (( rc == 124 || rc == 137 )); then
   exit 1
 fi
 if (( rc != 0 )); then
-  for reason in GUEST SESSION ENTRY FRESH DISPATCH LISTENER BROWSER DOCUMENT ACCESSIBILITY HISTORY AI CHANGED RECEIPT HOST HOST_OR_DESKTOP; do
+  for reason in GUEST SESSION ENTRY FRESH DISPATCH LISTENER BROWSER DOCUMENT ACCESSIBILITY HISTORY AI CHANGED RECEIPT \
+      OBS_HOME OBS_BRIDGE OBS_ISOLATION OBS_SESSION OBS_ENTRY OBS_FRESH OBS_ATSPI OBS_CLOCK OBS_DISPATCH \
+      OBS_RECHECK OBS_PROCS OBS_DOCUMENT OBS_HISTORY OBS_AI HOST HOST_OR_DESKTOP; do
     if printf 'BLOCKED LAUNCHER_%s\n' "$reason" | cmp -s - "$receipt"; then
       printf 'BLOCKED PRIVATE_LAUNCHER_%s\n' "$reason" >&3
       exit 1

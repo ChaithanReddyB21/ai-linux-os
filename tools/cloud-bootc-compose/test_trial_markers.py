@@ -23,10 +23,10 @@ def serial(stages, phase=2):
 
 class InstalledTrialMarkers(unittest.TestCase):
     def test_first_unit_and_isolation(self):
-        # Never inject the new probe into the proven first boot.
+        # Only the repinned build identity may change the first boot payload.
         first = boot.probe_unit(NONCE, 1)
         self.assertEqual(hashlib.sha256(first.encode()).hexdigest(),
-                         "25f223fca81a49074f1e58d9c7ad1f73dbc1d809219bfd4a38b09f731311be46")
+                         "98b8c40942e08dc742a5c35b3169b74829fc5f52f700510945d20f97dd4906ef")
         for phase in (1, 2):
             lines = boot.probe_unit(NONCE, phase).splitlines()
             for key in ("PrivateNetwork=yes", "DynamicUser=yes", "NoNewPrivileges=yes",

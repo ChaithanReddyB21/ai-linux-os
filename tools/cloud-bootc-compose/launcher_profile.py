@@ -13,8 +13,57 @@ from types import ModuleType
 import zlib
 
 HERE = Path(__file__).resolve().parent
-PLASMA_PIN = "9895e5168ea8b25783c1c521d93da69accc7702bf5622c2c5a4b607d761afe34"
-READBACK = r'''
+PLASMA_PIN = "fb71821d6a24cbfb9a9c83ac73b444310fd6ecc99decd932418970a3a5e0580d"
+GATES = ("GUEST","SESSION","ENTRY","FRESH","DISPATCH","LISTENER","BROWSER","DOCUMENT",
+         "ACCESSIBILITY","HISTORY","AI","CHANGED","RECEIPT")
+PHASES = ("OBS_HOME", "OBS_BRIDGE", "OBS_ISOLATION", "OBS_SESSION", "OBS_ENTRY", "OBS_FRESH",
+          "OBS_ATSPI", "OBS_CLOCK", "OBS_DISPATCH", "OBS_RECHECK", "OBS_PROCS", "OBS_DOCUMENT",
+          "OBS_HISTORY", "OBS_AI")
+GATES += PHASES
+# Used in both private guest readers. The publisher deliberately links an
+# exclusive temporary file before unlinking its temporary name. A second
+# link is never accepted: allow only that exact short publication window.
+BRIDGE_READER = r'''
+def bridge_bytes(path, uid, limit):
+    import os, stat, time
+    def need(ok):
+        if not ok:
+            raise ValueError("RECEIPT")
+    try:
+        first = path.lstat()
+    except FileNotFoundError:
+        return None
+    def matches(s):
+        return (s.st_dev == first.st_dev and s.st_ino == first.st_ino
+                and stat.S_ISREG(s.st_mode) and stat.S_IMODE(s.st_mode) == 0o600
+                and s.st_uid == uid and 0 < s.st_size <= limit)
+    need(matches(first))
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        end = time.monotonic() + 1
+        while True:
+            seen = os.fstat(fd)
+            need(matches(seen) and matches(path.lstat()))
+            if seen.st_nlink == 1:
+                break
+            need(seen.st_nlink == 2 and time.monotonic() < end)
+            try:
+                pending = path.with_suffix(".pending").lstat()
+            except FileNotFoundError:
+                # The publisher may just have unlinked the temporary name.
+                need(os.fstat(fd).st_nlink == 1)
+                continue
+            need(matches(pending))
+            time.sleep(.01)
+        data = os.read(fd, limit + 1)
+        for s in (os.fstat(fd), path.lstat()):
+            need(matches(s) and s.st_nlink == 1 and s.st_size == len(data)
+                 and s.st_mtime_ns == seen.st_mtime_ns and s.st_ctime_ns == seen.st_ctime_ns)
+        return data
+    finally:
+        os.close(fd)
+'''
+READBACK = BRIDGE_READER + r'''
 bridge = P("/run/dusk-launch-bridge")
 st = bridge.lstat()
 check_bridge = (stat.S_ISDIR(st.st_mode) and not bridge.is_symlink()
@@ -32,20 +81,17 @@ pending.unlink()
 stop = time.monotonic() + 160
 while not os.path.lexists(receipt) and time.monotonic() < stop:
     time.sleep(1)
-ok = False
-if os.path.lexists(receipt):
-    s = receipt.lstat()
-    ok = (stat.S_ISREG(s.st_mode) and s.st_uid == u.pw_uid and s.st_nlink == 1
-          and stat.S_IMODE(s.st_mode) == 0o600 and s.st_size <= 64)
-    if ok:
-        result = receipt.read_text()
-        if result in ("GUEST","SESSION","ENTRY","FRESH","DISPATCH","LISTENER","BROWSER","DOCUMENT",
-                      "ACCESSIBILITY","HISTORY","AI","CHANGED","RECEIPT"):
-            emit("REJECT_LAUNCHER_" + result)
-            sys.exit(1)
-        ok = result == "REGISTERED_LAUNCH_ACTIVE_DOCUMENT_AI_OFF"
+try:
+    raw = bridge_bytes(receipt, u.pw_uid, 64)
+    result = raw.decode("ascii") if raw is not None else "RECEIPT"
+except (OSError, ValueError):
+    result = "RECEIPT"
+if result in __LAUNCHER_REASONS__:
+    emit("REJECT_LAUNCHER_" + result)
+    sys.exit(1)
+ok = result == "REGISTERED_LAUNCH_ACTIVE_DOCUMENT_AI_OFF"
 check(ok and ready() == current and secure(), "REGISTERED_LAUNCH_ACTIVE_DOCUMENT_AI_OFF")
-'''
+'''.replace('__LAUNCHER_REASONS__', repr(GATES))
 SETUP_CODE = '''
 # In the fresh test user's profile only. Never edit the disk or /etc/xdg.
 import base64, zlib
@@ -64,8 +110,6 @@ with entry.open("xb") as f:
 read("/usr/sbin/restorecon", str(probe), str(target), str(entry))
 '''
 PASS = "PASS PRIVATE_REGISTERED_KDE_WORKBENCH ACTIVE_FIREFOX_DOCUMENT AI_OFF BASE_UNCHANGED"
-GATES = ("GUEST","SESSION","ENTRY","FRESH","DISPATCH","LISTENER","BROWSER","DOCUMENT",
-         "ACCESSIBILITY","HISTORY","AI","CHANGED","RECEIPT")
 
 
 def once(s, a, b):
@@ -93,7 +137,7 @@ def profile():
     mod.__file__ = str(path)
     exec(compile(raw, str(path), "exec"), mod.__dict__)
     setup, observe, make = mod.SETUP, mod.OBSERVE, mod.make_unit
-    source = (HERE / "launcher_observations.py").read_text() + "\n" + (HERE / "launcher_session.py.in").read_text()
+    source = (HERE / "launcher_observations.py").read_text() + "\n" + BRIDGE_READER + "\n" + (HERE / "launcher_session.py.in").read_text()
     observe = once(observe, 'emit("DONE")', READBACK + '\nemit("DONE")')
     mod.STAGES = (*mod.STAGES[:-1], "REGISTERED_LAUNCH_ACTIVE_DOCUMENT_AI_OFF", "DONE")
     inherited = mod.markers
